@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-MAX_MESSAGE_LENGTH = 1000
+MAX_MESSAGE_LENGTH = 10000
 
 
 @dataclass(frozen=True)
@@ -14,11 +14,12 @@ class MascotResponse:
     message: str
     expression: str
     motion: str | None = None
+    topic: str | None = None  # 雑学モードのテーマ名
 
 
-def response_schema(expressions: Iterable[str], motions: Iterable[str]) -> dict:
+def response_schema(expressions: Iterable[str], motions: Iterable[str], with_topic: bool = False) -> dict:
     """Gemini の responseSchema (OpenAPI サブセット) を返す。"""
-    return {
+    schema = {
         "type": "OBJECT",
         "properties": {
             "message": {"type": "STRING"},
@@ -27,6 +28,10 @@ def response_schema(expressions: Iterable[str], motions: Iterable[str]) -> dict:
         },
         "required": ["message", "expression"],
     }
+    if with_topic:
+        schema["properties"]["topic"] = {"type": "STRING"}
+        schema["required"].append("topic")
+    return schema
 
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
@@ -68,7 +73,9 @@ def parse_response(
     motion = data.get("motion")
     if not isinstance(motion, str) or motion not in allowed_motion:
         motion = None
-    return MascotResponse(message=_clip(message.strip()), expression=expression, motion=motion)
+    topic = data.get("topic")
+    topic = topic.strip()[:50] if isinstance(topic, str) and topic.strip() else None
+    return MascotResponse(message=_clip(message.strip()), expression=expression, motion=motion, topic=topic)
 
 
 def _clip(text: str) -> str:

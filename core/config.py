@@ -19,6 +19,7 @@ class Persona:
     motions: tuple[str, ...] = ("idle",)
     default_motion: str = "idle"
     history_turns: int = 20
+    trivia_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class AppConfig:
     gemini_timeout: float
     send_delay_ms: int
     read_delay_ms: int
+    trivia_gap_ms: int
     voicevox_base_url: str
     voicevox_speaker_id: int
     voicevox_enabled: bool
@@ -66,6 +68,7 @@ def load_persona(path: Path) -> Persona:
         motions=motions,
         default_motion=default_motion,
         history_turns=int(p.get("history_turns", 20)),
+        trivia_prompt=str(p.get("trivia_prompt", "")).strip(),
     )
 
 
@@ -112,6 +115,7 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         gemini_timeout=_float(env.get("GEMINI_TIMEOUT"), 30.0),
         send_delay_ms=max(0, _int(env.get("SEND_DELAY_MS"), 2000)),
         read_delay_ms=max(0, _int(env.get("READ_DELAY_MS"), 1000)),
+        trivia_gap_ms=max(0, _int(env.get("TRIVIA_GAP_MS"), 1500)),
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),

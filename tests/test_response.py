@@ -39,5 +39,17 @@ def test_empty_input():
 
 
 def test_long_message_is_clipped():
-    r = parse_response('{"message": "%s", "expression": "happy"}' % ("あ" * 5000), EXPR)
+    r = parse_response('{"message": "%s", "expression": "happy"}' % ("あ" * (MAX_MESSAGE_LENGTH + 500)), EXPR)
     assert len(r.message) == MAX_MESSAGE_LENGTH + 1
+
+
+def test_long_explanation_is_not_clipped():
+    r = parse_response('{"message": "%s", "expression": "happy"}' % ("あ" * 5000), EXPR)
+    assert len(r.message) == 5000
+
+
+def test_topic_is_parsed():
+    r = parse_response('{"message": "x", "expression": "happy", "topic": " カエルの冬眠 "}', EXPR)
+    assert r.topic == "カエルの冬眠"
+    assert parse_response('{"message": "x", "expression": "happy", "topic": 3}', EXPR).topic is None
+    assert parse_response('{"message": "x", "expression": "happy"}', EXPR).topic is None

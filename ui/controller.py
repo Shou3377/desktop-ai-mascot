@@ -2,9 +2,12 @@
 
 外部 I/O (Gemini, VOICEVOX) はワーカースレッドで実行し、結果は Qt signal 経由で
 メインスレッドに戻してから UI を更新する。
+
+返事・雑学のセリフは、音声の再生開始に合わせて表示する。
 """
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol, Sequence
 
@@ -13,7 +16,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from avatar.base import Avatar
 from core.config import Persona
-from core.gemini_client import ChatTurn, GeminiError
+from core.gemini_client import ChatTurn, GeminiConfigError, GeminiError, GeminiRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
 from core.speech import SpeechQueue
@@ -22,16 +25,32 @@ from ui.mascot_window import MascotWindow
 
 
 class ChatModel(Protocol):
-    def generate(self, history: Sequence[ChatTurn], user_text: str) -> MascotResponse: ...
+    def generate(
+        self, history: Sequence[ChatTurn], user_text: str, context: str | None = None
+    ) -> MascotResponse: ...
+
+    def generate_trivia(self, recent_topics: Sequence[str] = ()) -> MascotResponse: ...
 
 
 SETTING_ON_TOP = "always_on_top"
 SETTING_POS = "window_pos"
+SETTING_TRIVIA_TOPICS = "trivia_topics"
+MAX_RECENT_TOPICS = 30
+
+REPLY = "reply"
+TRIVIA = "trivia"
+
+
+def reading_time_ms(text: str) -> int:
+    """音声なしで表示した文章を読み終える目安時間 (1 秒 8 文字、最低 8 秒)。"""
+    return max(8000, int(len(text) / 8 * 1000))
 
 
 class MascotController(QObject):
     _reply_ready = Signal(object)
     _reply_failed = Signal(str)
+    _trivia_ready = Signal(object)
+    _trivia_failed = Signal(object)
     _speech_started = Signal(object)
     _speech_ended = Signal(object)
     _speech_error = Signal(str, object)
@@ -49,6 +68,8 @@ class MascotController(QObject):
         confirm=None,
         send_delay_ms: int = 2000,
         read_delay_ms: int = 1000,
+        trivia_gap_ms: int = 1500,
+        trivia_retry_ms: int = 60000,
     ) -> None:
         super().__init__()
         self._persona = persona
@@ -60,27 +81,51 @@ class MascotController(QObject):
         self._speech = speech
         self._confirm = confirm or self._confirm_dialog
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemini")
+        self._trivia_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trivia")
         self._closed = False
         self._speech_error_shown = False
         self._send_delay_ms = max(0, send_delay_ms)
         self._read_delay_ms = max(0, read_delay_ms)
-        # 送信〜既読の演出中に届いた結果を保持する: ("reply", MascotResponse) / ("error", str)
+        self._trivia_gap_ms = max(0, trivia_gap_ms)
+        self._trivia_retry_ms = max(1000, trivia_retry_ms)
+
+        # 会話: 送信〜既読の演出中に届いた結果 ("reply", resp) / ("error", msg)
         self._sending = False
         self._pending: tuple[str, object] | None = None
-        # 音声の再生開始を待っている返事 (tag → 返事)。再生開始と同時にセリフを表示する
-        self._awaiting_voice: dict[int, MascotResponse] = {}
+        # 送信してから返事を喋り終えるまで True (この間は雑学を止めておく)
+        self._conversation_active = False
+
+        # 音声: tag → (種類, 返事)。再生開始と同時にセリフを表示する
+        self._awaiting_voice: dict[int, tuple[str, MascotResponse]] = {}
+        self._tag_kind: dict[int, str] = {}
         self._next_tag = 0
+        self._speaking = 0
+
+        # 雑学 BGM モード
+        self._trivia_on = False
+        self._trivia_inflight = False
+        self._trivia_next: MascotResponse | None = None
+        self._trivia_tag: int | None = None  # 予約中・再生中の雑学
+        self._trivia_waiting = False  # 次の雑学までの間 (タイマー待ち)
+        self._last_trivia: str | None = None
+        self._recent_topics: list[str] = self._load_topics()
 
         self._reply_ready.connect(self._on_reply)
         self._reply_failed.connect(self._on_failure)
+        self._trivia_ready.connect(self._on_trivia_ready)
+        self._trivia_failed.connect(self._on_trivia_failed)
         self._speech_started.connect(self._on_speech_started)
         self._speech_ended.connect(self._on_speech_ended)
         self._speech_error.connect(self._on_speech_error)
         self._speech_dropped.connect(self._on_speech_dropped)
 
         chat_window.message_submitted.connect(self.submit)
+        chat_window.stop_requested.connect(self.stop_speaking)
+        chat_window.trivia_toggled.connect(self.set_trivia_mode)
         mascot_window.chat_toggle_requested.connect(self.toggle_chat)
         mascot_window.clear_history_requested.connect(self.clear_history)
+        mascot_window.stop_requested.connect(self.stop_speaking)
+        mascot_window.trivia_toggled.connect(self.set_trivia_mode)
         mascot_window.always_on_top_changed.connect(
             lambda on: self._memory.set_setting(SETTING_ON_TOP, "1" if on else "0")
         )
@@ -106,13 +151,18 @@ class MascotController(QObject):
             else:
                 self._chat.append_mascot(turn.text)
 
-    # --- 会話 ---
+    # ================= 会話 =================
     @Slot(str)
     def submit(self, text: str) -> None:
         text = text.strip()
         if not text or self._chat.busy or self._closed:
             return
+        # 喋っている最中 (長い返事・雑学) なら遮る
+        if self._speech is not None:
+            self._speech.stop()
+        self._conversation_active = True
         history = self._memory.recent_turns(self._persona.history_turns)
+        context, self._last_trivia = self._last_trivia, None
         self._memory.add_message("user", text)
         self._chat.set_busy(True)
         # AI への問い合わせは即座に開始し、画面上は「送信中 → 発言表示 → 既読」の演出を挟む。
@@ -120,7 +170,7 @@ class MascotController(QObject):
         self._sending = True
         self._pending = None
         self._chat.begin_sending()
-        self._executor.submit(self._work, history, text)
+        self._executor.submit(self._work, history, text, context)
         QTimer.singleShot(self._send_delay_ms, lambda: self._finish_sending(text))
 
     def _finish_sending(self, text: str) -> None:
@@ -144,9 +194,9 @@ class MascotController(QObject):
         else:
             self._on_failure(pending[1])
 
-    def _work(self, history: list[ChatTurn], text: str) -> None:
+    def _work(self, history: list[ChatTurn], text: str, context: str | None) -> None:
         try:
-            resp = self._model.generate(history, text)
+            resp = self._model.generate(history, text, context=context)
         except GeminiError as e:
             self._reply_failed.emit(str(e))
         except Exception as e:  # 想定外でもアプリは落とさない
@@ -162,45 +212,10 @@ class MascotController(QObject):
             self._pending = ("reply", resp)
             return
         self._memory.add_message("model", resp.message, resp.expression)
-        if self._speech is not None:
-            # セリフは音声の再生開始に合わせて表示する (合成失敗時はその時点で表示)
-            self._next_tag += 1
-            tag = self._next_tag
-            self._awaiting_voice[tag] = resp
-            if self._speech.say(resp.message, tag=tag):
-                return
-            self._awaiting_voice.pop(tag, None)
-        self._show_reply(resp)
-
-    def _show_reply(self, resp: MascotResponse) -> None:
-        self._chat.set_busy(False)
-        self._chat.show_status("")
-        self._chat.append_mascot(resp.message)
-        self._avatar.set_expression(resp.expression)
-
-    def _flush_awaiting(self, tag) -> None:
-        resp = self._awaiting_voice.pop(tag, None)
-        if resp is not None:
-            self._show_reply(resp)
-
-    @Slot(object)
-    def _on_speech_started(self, tag) -> None:
-        if self._closed:
-            return
-        self._flush_awaiting(tag)
-        self._avatar.start_talking()
-
-    @Slot(object)
-    def _on_speech_ended(self, tag) -> None:
-        if self._closed:
-            return
-        self._avatar.stop_talking()
-
-    @Slot(object)
-    def _on_speech_dropped(self, tag) -> None:
-        if self._closed:
-            return
-        self._flush_awaiting(tag)
+        if self._speak(REPLY, resp, interrupt=True):
+            return  # セリフは再生開始時に表示する
+        self._show(REPLY, resp)
+        self._end_conversation()
 
     @Slot(str)
     def _on_failure(self, message: str) -> None:
@@ -212,19 +227,213 @@ class MascotController(QObject):
         self._chat.set_busy(False)
         self._chat.show_status(message, error=True)
         self._avatar.set_expression("sad" if "sad" in self._persona.expressions else self._persona.default_expression)
+        self._end_conversation()
+
+    def _end_conversation(self) -> None:
+        self._conversation_active = False
+        self._schedule_trivia(self._trivia_gap_ms)
+
+    # ================= 音声とセリフ表示 =================
+    def _speak(self, kind: str, resp: MascotResponse, interrupt: bool) -> bool:
+        """音声を予約する。予約できなければ False (呼び出し側ですぐ表示する)。"""
+        if self._speech is None:
+            return False
+        self._next_tag += 1
+        tag = self._next_tag
+        self._awaiting_voice[tag] = (kind, resp)
+        self._tag_kind[tag] = kind
+        if self._speech.say(resp.message, interrupt=interrupt, tag=tag):
+            if kind == TRIVIA:
+                self._trivia_tag = tag
+            return True
+        self._awaiting_voice.pop(tag, None)
+        self._tag_kind.pop(tag, None)
+        return False
+
+    def _show(self, kind: str, resp: MascotResponse) -> None:
+        if kind == REPLY:
+            self._chat.set_busy(False)
+            self._chat.show_status("")
+            self._chat.append_mascot(resp.message)
+        else:
+            note = f"雑学「{resp.topic}」" if resp.topic else "雑学"
+            self._chat.append_mascot(resp.message, note=note)
+            self._last_trivia = resp.message
+            if resp.topic:
+                self._remember_topic(resp.topic)
+        self._avatar.set_expression(resp.expression)
+
+    def _flush_awaiting(self, tag) -> None:
+        item = self._awaiting_voice.pop(tag, None)
+        if item is not None:
+            self._show(*item)
+
+    def _update_stop_button(self) -> None:
+        self._chat.set_stop_enabled(self._speaking > 0 or self._trivia_on or bool(self._awaiting_voice))
+
+    @Slot(object)
+    def _on_speech_started(self, tag) -> None:
+        if self._closed:
+            return
+        self._flush_awaiting(tag)
+        self._speaking += 1
+        self._avatar.start_talking()
+        self._update_stop_button()
+        if self._tag_kind.get(tag) == TRIVIA:
+            self._pump_trivia()  # 喋っている間に次の雑学を用意する
+
+    @Slot(object)
+    def _on_speech_ended(self, tag) -> None:
+        if self._closed:
+            return
+        self._speaking = max(0, self._speaking - 1)
+        if self._speaking == 0:
+            self._avatar.stop_talking()
+        self._utterance_finished(tag)
+
+    @Slot(object)
+    def _on_speech_dropped(self, tag) -> None:
+        if self._closed:
+            return
+        self._flush_awaiting(tag)
+        self._utterance_finished(tag)
 
     @Slot(str, object)
     def _on_speech_error(self, message: str, tag=None) -> None:
         if self._closed:
             return
+        not_started = tag in self._awaiting_voice
         self._flush_awaiting(tag)  # 声が出せなくてもセリフは表示する
-        self._avatar.stop_talking()
         # 同じエラーを毎回出さない (テキスト会話は継続)
         if not self._speech_error_shown:
             self._speech_error_shown = True
             self._chat.show_status(f"{message}（テキストのみで会話を続けます）", error=True)
+        if not_started:
+            # 最初の文から合成できなかった (この発話には on_start / on_end が来ない)
+            self._utterance_finished(tag, voiceless=True)
 
-    # --- メニュー操作 ---
+    def _utterance_finished(self, tag, voiceless: bool = False) -> None:
+        kind = self._tag_kind.pop(tag, None)
+        if kind == REPLY:
+            self._end_conversation()
+        elif kind == TRIVIA and tag == self._trivia_tag:
+            self._trivia_tag = None
+            # 声が出なかったときは、読み終える時間を空けてから次へ (API の連打を防ぐ)
+            delay = self._trivia_gap_ms
+            if voiceless and self._last_trivia:
+                delay = reading_time_ms(self._last_trivia)
+            self._schedule_trivia(delay)
+        self._update_stop_button()
+
+    @Slot()
+    def stop_speaking(self) -> None:
+        """喋るのをやめさせる。雑学 BGM もオフにする。"""
+        if self._trivia_on:
+            self.set_trivia_mode(False)
+        if self._speech is not None:
+            self._speech.stop()
+        self._avatar.stop_talking()
+        self._update_stop_button()
+
+    # ================= 雑学 BGM モード =================
+    @Slot(bool)
+    def set_trivia_mode(self, on: bool) -> None:
+        if self._closed or on == self._trivia_on:
+            self._sync_trivia_ui()
+            return
+        self._trivia_on = on
+        self._sync_trivia_ui()
+        if on:
+            self._chat.show_status("雑学BGMモード: オン（■停止 か Esc で止まります）")
+            self._pump_trivia()
+        else:
+            self._trivia_next = None
+            self._trivia_waiting = False
+            if self._trivia_tag is not None and self._speech is not None:
+                self._speech.stop()
+            self._chat.show_status("雑学BGMモード: オフ")
+        self._update_stop_button()
+
+    @property
+    def trivia_mode(self) -> bool:
+        return self._trivia_on
+
+    def _sync_trivia_ui(self) -> None:
+        self._chat.set_trivia_checked(self._trivia_on)
+        self._mascot.set_trivia_checked(self._trivia_on)
+
+    def _schedule_trivia(self, delay_ms: int) -> None:
+        if not self._trivia_on or self._closed:
+            return
+        self._trivia_waiting = True
+        QTimer.singleShot(delay_ms, self._trivia_timer_fired)
+
+    def _trivia_timer_fired(self) -> None:
+        self._trivia_waiting = False
+        self._pump_trivia()
+
+    def _pump_trivia(self) -> None:
+        """状況に応じて、次の雑学を喋る・取得する。"""
+        if not self._trivia_on or self._closed or self._conversation_active:
+            return
+        if self._trivia_tag is None and not self._trivia_waiting and self._trivia_next is not None:
+            resp, self._trivia_next = self._trivia_next, None
+            if not self._speak(TRIVIA, resp, interrupt=False):
+                self._show(TRIVIA, resp)  # 音声なし: 表示して読み終える頃に次へ
+                self._schedule_trivia(reading_time_ms(resp.message))
+            return  # 次の取得は、この雑学を喋り始めてから (テーマを既出として伝えるため)
+        # 何も喋っていない、または今の雑学を喋り始めた後なら、次の 1 本を先に取得しておく
+        current_started = self._trivia_tag is None or self._trivia_tag not in self._awaiting_voice
+        if current_started and self._trivia_next is None and not self._trivia_inflight:
+            self._trivia_inflight = True
+            self._trivia_executor.submit(self._trivia_work, list(self._recent_topics))
+
+    def _trivia_work(self, recent: list[str]) -> None:
+        try:
+            resp = self._model.generate_trivia(recent)
+        except Exception as e:  # GeminiError 以外もここで受けてモードを継続させる
+            self._trivia_failed.emit(e)
+        else:
+            self._trivia_ready.emit(resp)
+
+    @Slot(object)
+    def _on_trivia_ready(self, resp: MascotResponse) -> None:
+        self._trivia_inflight = False
+        if self._closed or not self._trivia_on:
+            return
+        self._trivia_next = resp
+        self._pump_trivia()
+
+    @Slot(object)
+    def _on_trivia_failed(self, error: Exception) -> None:
+        self._trivia_inflight = False
+        if self._closed or not self._trivia_on:
+            return
+        if isinstance(error, GeminiConfigError):
+            self.set_trivia_mode(False)
+            self._chat.show_status(f"雑学BGMを停止しました: {error}", error=True)
+            return
+        message = str(error) if isinstance(error, GeminiError) else f"予期しないエラー: {type(error).__name__}"
+        wait = self._trivia_retry_ms if isinstance(error, GeminiRateLimitError) else self._trivia_retry_ms // 2
+        self._chat.show_status(f"雑学の取得に失敗しました（{wait // 1000}秒後に再試行）: {message}", error=True)
+        if self._trivia_tag is None:
+            self._schedule_trivia(wait)
+        else:
+            QTimer.singleShot(wait, self._pump_trivia)
+
+    def _load_topics(self) -> list[str]:
+        try:
+            topics = json.loads(self._memory.get_setting(SETTING_TRIVIA_TOPICS, "[]") or "[]")
+        except ValueError:
+            return []
+        return [t for t in topics if isinstance(t, str)][-MAX_RECENT_TOPICS:]
+
+    def _remember_topic(self, topic: str) -> None:
+        self._recent_topics = [t for t in self._recent_topics if t != topic] + [topic]
+        self._recent_topics = self._recent_topics[-MAX_RECENT_TOPICS:]
+        self._memory.set_setting(SETTING_TRIVIA_TOPICS, json.dumps(self._recent_topics, ensure_ascii=False))
+
+    # ================= メニュー操作 =================
     @Slot()
     def toggle_chat(self) -> None:
         if self._chat.isVisible():
@@ -247,12 +456,13 @@ class MascotController(QObject):
     def _save_position(self, pos: QPoint) -> None:
         self._memory.set_setting(SETTING_POS, f"{pos.x()},{pos.y()}")
 
-    # --- 終了 ---
+    # ================= 終了 =================
     def shutdown(self) -> None:
         if self._closed:
             return
         self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._trivia_executor.shutdown(wait=False, cancel_futures=True)
         if self._speech is not None:
             self._speech.shutdown()
 

@@ -6,11 +6,16 @@ from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication
 
 from avatar.png_avatar import TALKING, PngAvatar
-from core.gemini_client import GeminiRateLimitError
+import json
+
+from core.gemini_client import GeminiConfigError, GeminiRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
-from ui.chat_window import ChatWindow
-from ui.controller import SETTING_ON_TOP, SETTING_POS, MascotController, parse_position
+from ui import controller as controller_module
+from ui.chat_window import MAX_LOG_ENTRIES, ChatWindow
+from ui.controller import (
+    SETTING_ON_TOP, SETTING_POS, SETTING_TRIVIA_TOPICS, MascotController, parse_position,
+)
 from ui.mascot_window import MascotWindow
 
 
@@ -25,19 +30,35 @@ def wait_until(cond, timeout=3.0):
 
 
 class FakeModel:
-    def __init__(self, result):
+    def __init__(self, result, trivia=()):
         self.result = result
         self.calls = []
+        self.contexts = []
+        self.trivia = list(trivia)  # MascotResponse または Exception を順に返す
+        self.trivia_calls = []
 
-    def generate(self, history, text):
+    def generate(self, history, text, context=None):
         self.calls.append((list(history), text))
+        self.contexts.append(context)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
 
+    def generate_trivia(self, recent_topics=()):
+        self.trivia_calls.append(list(recent_topics))
+        n = len(self.trivia_calls)
+        item = self.trivia.pop(0) if self.trivia else MascotResponse(f"雑学その{n}です。", "happy", topic=f"テーマ{n}")
+        if isinstance(item, Exception):
+            raise item
+        return item
+
 
 class FakeSpeech:
-    """auto=True なら say() 直後に再生開始・終了を通知する。"""
+    """auto=True なら say() 直後に再生開始・終了を通知する。
+
+    auto=False のときは start(tag) / end(tag) をテストから呼んで進める。
+    stop() は本物同様、開始済みなら on_end、未開始なら on_dropped を通知する。
+    """
 
     def __init__(self, auto=True):
         self.said = []
@@ -45,14 +66,33 @@ class FakeSpeech:
         self.closed = False
         self.auto = auto
         self.callbacks = None
+        self.active = {}  # tag → started
+        self.stops = 0
 
     def say(self, text, interrupt=True, tag=None):
+        if interrupt:
+            self.stop()
         self.said.append(text)
         self.tags.append(tag)
+        self.active[tag] = False
         if self.auto and self.callbacks:
-            self.callbacks["on_start"](tag)
-            self.callbacks["on_end"](tag)
+            self.start(tag)
+            self.end(tag)
         return True
+
+    def start(self, tag):
+        self.active[tag] = True
+        self.callbacks["on_start"](tag)
+
+    def end(self, tag):
+        self.active.pop(tag, None)
+        self.callbacks["on_end"](tag)
+
+    def stop(self):
+        self.stops += 1
+        active, self.active = self.active, {}
+        for tag, started in active.items():
+            self.callbacks["on_end" if started else "on_dropped"](tag)
 
     def shutdown(self):
         self.closed = True
@@ -60,16 +100,19 @@ class FakeSpeech:
 
 @pytest.fixture
 def env(qapp, persona, tmp_path):
-    def build(result, confirm=lambda *a: True, send_delay_ms=0, read_delay_ms=0, auto_speech=True):
+    def build(result, confirm=lambda *a: True, send_delay_ms=0, read_delay_ms=0, auto_speech=True,
+              trivia=(), trivia_gap_ms=0, trivia_retry_ms=1000, with_speech=True):
         memory = Memory(tmp_path / "t.db")
         avatar = PngAvatar(tmp_path / "no_assets", persona.expressions, persona.default_expression)
         mascot = MascotWindow(avatar.widget)
         chat = ChatWindow(persona.name)
-        model = FakeModel(result)
+        model = FakeModel(result, trivia)
         speech = FakeSpeech(auto=auto_speech)
-        ctrl = MascotController(persona, model, memory, avatar, mascot, chat, speech=speech,
+        ctrl = MascotController(persona, model, memory, avatar, mascot, chat,
+                                speech=speech if with_speech else None,
                                 confirm=confirm, send_delay_ms=send_delay_ms,
-                                read_delay_ms=read_delay_ms)
+                                read_delay_ms=read_delay_ms, trivia_gap_ms=trivia_gap_ms,
+                                trivia_retry_ms=trivia_retry_ms)
         speech.callbacks = ctrl.speech_callbacks()
         return ctrl, memory, avatar, mascot, chat, model, speech
 
@@ -144,9 +187,11 @@ def test_unexpected_exception_does_not_crash(env):
 
 def test_speech_error_keeps_text_conversation(env):
     ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"))
-    avatar.start_talking()
-    ctrl.speech_callbacks()["on_error"]("VOICEVOX Engine に接続できません。", None)
-    assert wait_until(lambda: "VOICEVOX" in chat.status.text())
+    cb = ctrl.speech_callbacks()
+    cb["on_start"](None)
+    cb["on_error"]("音声の再生に失敗しました", None)  # 再生失敗の後には必ず on_end が来る
+    cb["on_end"](None)
+    assert wait_until(lambda: "再生に失敗" in chat.status.text())
     assert not avatar.is_talking
     ctrl.shutdown()
 
@@ -261,7 +306,7 @@ def test_slow_reply_shows_thinking_after_delay(env):
     gate = threading.Event()
 
     class SlowModel(FakeModel):
-        def generate(self, history, text):
+        def generate(self, history, text, context=None):
             gate.wait(3)
             return MascotResponse("遅れてごめん", "normal")
 
@@ -331,3 +376,204 @@ def test_reply_shown_immediately_without_speech(env):
     assert wait_until(lambda: "すぐ出る" in chat.log.toPlainText(), 2.0)
     assert not chat.busy
     ctrl.shutdown()
+
+
+
+# ================= 長文 / Markdown / 停止 =================
+
+def test_markdown_reply_is_rendered(env):
+    md = "# 動的計画法\n\n- **メモ化**\n- ボトムアップ\n\n```python\ndp = [0] * 10\n```"
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse(md, "happy"))
+    chat.message_submitted.emit("動的計画法を説明して")
+    assert wait_until(lambda: "動的計画法" in chat.log.toPlainText() and not chat.busy)
+    plain = chat.log.toPlainText()
+    assert "#" not in plain and "**" not in plain and "```" not in plain
+    assert "メモ化" in plain and "dp = [0] * 10" in plain
+    assert "<li" in chat.log.toHtml()
+    assert speech.said == [md]  # 読み上げ用の整形は SpeechQueue 側で行う
+    ctrl.shutdown()
+
+
+def test_user_text_is_not_markdown(qapp):
+    chat = ChatWindow("テスト")
+    chat.append_user("# これは見出しではない **太字でもない**")
+    assert "# これは見出しではない **太字でもない**" in chat.log.toPlainText()
+
+
+def test_chat_log_is_capped(qapp):
+    chat = ChatWindow("テスト")
+    for i in range(MAX_LOG_ENTRIES + 20):
+        chat.append_mascot(f"m{i}")
+    assert len(chat._entries) == MAX_LOG_ENTRIES
+    assert "m0\n" not in chat.log.toPlainText() and f"m{MAX_LOG_ENTRIES + 19}" in chat.log.toPlainText()
+
+
+def test_new_message_interrupts_long_speech(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("長い説明。" * 30, "normal"), auto_speech=False)
+    chat.message_submitted.emit("説明して")
+    assert wait_until(lambda: speech.said, 2.0)
+    speech.start(speech.tags[0])
+    assert wait_until(lambda: chat.stop_button.isEnabled() and not chat.busy, 1.0)
+    model.result = MascotResponse("はい。", "normal")
+    chat.message_submitted.emit("やっぱりいいや")
+    assert wait_until(lambda: len(speech.said) == 2, 2.0)
+    assert speech.stops >= 1 and speech.tags[0] not in speech.active
+    ctrl.shutdown()
+
+
+def test_stop_button_and_escape(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("長い説明。" * 30, "normal"), auto_speech=False)
+    chat.message_submitted.emit("説明して")
+    assert wait_until(lambda: speech.said, 2.0)
+    speech.start(speech.tags[0])
+    assert wait_until(lambda: avatar.is_talking and chat.stop_button.isEnabled(), 1.0)
+    chat.stop_button.click()
+    assert wait_until(lambda: not avatar.is_talking, 1.0)
+    assert not speech.active and not chat.stop_button.isEnabled()
+    before = speech.stops
+    chat.stop_requested.emit()  # Esc と同じシグナル
+    assert speech.stops == before + 1
+    ctrl.shutdown()
+
+
+def test_stop_before_voice_starts_still_shows_text(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("まだ喋ってない", "normal"), auto_speech=False)
+    chat.message_submitted.emit("やあ")
+    assert wait_until(lambda: speech.said, 2.0)
+    mascot.stop_requested.emit()  # 右クリックメニューの「黙らせる」
+    assert wait_until(lambda: "まだ喋ってない" in chat.log.toPlainText() and not chat.busy, 1.0)
+    ctrl.shutdown()
+
+
+# ================= 雑学 BGM モード =================
+
+def test_trivia_mode_speaks_continuously(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), auto_speech=False)
+    chat.trivia_button.click()
+    assert ctrl.trivia_mode and mascot._trivia_action.isChecked()
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    assert speech.said[0] == "雑学その1です。"
+    assert "雑学その1" not in chat.log.toPlainText()  # 声が出るまで表示しない
+    speech.start(speech.tags[0])
+    assert wait_until(lambda: "雑学その1" in chat.log.toPlainText(), 1.0)
+    assert "テーマ1" in chat.log.toPlainText()
+    assert wait_until(lambda: len(model.trivia_calls) == 2, 2.0)  # 喋っている間に次を取得
+    assert model.trivia_calls[1] == ["テーマ1"]  # 既出テーマを伝える
+    assert len(speech.said) == 1  # 次は今の雑学が終わってから
+    speech.end(speech.tags[0])
+    assert wait_until(lambda: len(speech.said) == 2, 2.0)
+    assert speech.said[1] == "雑学その2です。"
+    assert json.loads(memory.get_setting(SETTING_TRIVIA_TOPICS)) == ["テーマ1"]
+    ctrl.shutdown()
+
+
+def test_trivia_pauses_for_conversation_and_resumes(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("返事だよ", "normal"), auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    speech.start(speech.tags[0])
+    assert wait_until(lambda: "雑学その1" in chat.log.toPlainText(), 1.0)
+    wait_until(lambda: len(model.trivia_calls) == 2, 1.0)
+    chat.message_submitted.emit("今の話もっと教えて")
+    assert wait_until(lambda: "返事だよ" in speech.said, 2.0)
+    assert speech.tags[0] not in speech.active  # 雑学は遮られた
+    assert model.contexts[-1] == "雑学その1です。"  # 直前の雑学を文脈として渡す
+    reply_tag = speech.tags[speech.said.index("返事だよ")]
+    wait_until(lambda: False, 0.1)
+    assert len(speech.said) == 2  # 返事を喋り終えるまで雑学は再開しない
+    speech.start(reply_tag)
+    speech.end(reply_tag)
+    assert wait_until(lambda: len(speech.said) == 3, 2.0)  # 雑学が再開
+    ctrl.shutdown()
+
+
+def test_trivia_off_stops_current_trivia(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    speech.start(speech.tags[0])
+    mascot._trivia_action.trigger()  # メニューからオフ
+    assert wait_until(lambda: not ctrl.trivia_mode, 1.0)
+    assert not speech.active and not chat.trivia_button.isChecked()
+    wait_until(lambda: False, 0.2)
+    assert len(speech.said) == 1
+    ctrl.shutdown()
+
+
+def test_stop_turns_trivia_off(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    speech.start(speech.tags[0])
+    chat.stop_requested.emit()
+    assert not ctrl.trivia_mode and not speech.active
+    ctrl.shutdown()
+
+
+def test_trivia_rate_limit_retries(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("x", "normal"), auto_speech=False,
+        trivia=[GeminiRateLimitError("レート制限です")], trivia_retry_ms=1000)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: "再試行" in chat.status.text(), 2.0)
+    assert speech.said == [] and ctrl.trivia_mode
+    assert wait_until(lambda: len(speech.said) == 1, 3.0)  # 待ってから再取得して喋る
+    ctrl.shutdown()
+
+
+def test_trivia_config_error_turns_mode_off(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("x", "normal"), trivia=[GeminiConfigError("GEMINI_API_KEY が設定されていません。")])
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: not ctrl.trivia_mode, 2.0)
+    assert "GEMINI_API_KEY" in chat.status.text()
+    ctrl.shutdown()
+
+
+def test_trivia_uses_saved_topics(env, tmp_path):
+    ctrl, memory, *_ = env(MascotResponse("x", "normal"))
+    ctrl.shutdown()
+    memory.set_setting(SETTING_TRIVIA_TOPICS, json.dumps(["古いテーマ"], ensure_ascii=False))
+    memory.close()
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: model.trivia_calls, 2.0)
+    assert model.trivia_calls[0] == ["古いテーマ"]
+    ctrl.shutdown()
+
+
+def test_trivia_without_voice_waits_reading_time(env, monkeypatch):
+    monkeypatch.setattr(controller_module, "reading_time_ms", lambda text: 300)
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), with_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: "雑学その1" in chat.log.toPlainText(), 2.0)
+    wait_until(lambda: False, 0.1)
+    assert "雑学その2" not in chat.log.toPlainText()  # 読み終える時間は空ける
+    assert wait_until(lambda: "雑学その2" in chat.log.toPlainText(), 2.0)
+    ctrl.set_trivia_mode(False)
+    ctrl.shutdown()
+
+
+def test_trivia_voice_failure_does_not_spam_api(env, monkeypatch):
+    monkeypatch.setattr(controller_module, "reading_time_ms", lambda text: 400)
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    speech.active.pop(speech.tags[0])
+    speech.callbacks["on_error"]("VOICEVOX Engine に接続できません。", speech.tags[0])
+    assert wait_until(lambda: "雑学その1" in chat.log.toPlainText(), 1.0)
+    wait_until(lambda: False, 0.15)
+    assert len(speech.said) == 1  # すぐには次へ行かない
+    assert wait_until(lambda: len(speech.said) == 2, 2.0)
+    ctrl.set_trivia_mode(False)
+    ctrl.shutdown()
+
+
+def test_heading_without_newline_is_fixed(qapp):
+    from ui.chat_window import markdown_to_html
+
+    html_text = markdown_to_html("説明するね。## 動的計画法とは\n\n本文です。")
+    doc_text = ChatWindow("テスト")
+    doc_text.append_mascot("説明するね。## 動的計画法とは\n\n本文です。")
+    assert "##" not in doc_text.log.toPlainText()
+    assert "<h2" in html_text or "font-size" in html_text

@@ -42,7 +42,10 @@ def main() -> int:
         timeout=config.gemini_timeout,
     )
     controller = MascotController(
-        persona, gemini, memory, avatar, mascot, chat, send_delay_ms=config.send_delay_ms, read_delay_ms=config.read_delay_ms,
+        persona, gemini, memory, avatar, mascot, chat,
+        send_delay_ms=config.send_delay_ms,
+        read_delay_ms=config.read_delay_ms,
+        trivia_gap_ms=config.trivia_gap_ms,
     )
     if config.voicevox_enabled:
         voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id)

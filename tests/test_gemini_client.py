@@ -131,3 +131,21 @@ def test_empty_and_broken_body(persona):
     client, _, _ = make(persona, [FakeResponse(raw="<html>")])
     with pytest.raises(GeminiAPIError):
         client.generate([], "hi")
+
+
+def test_context_is_added_to_system_instruction(persona):
+    client, session, _ = make(persona, [ok('{"message": "うん", "expression": "happy"}')])
+    client.generate([], "今の話もっと", context="カエルは冬眠する。")
+    instruction = session.calls[0][1]["json"]["systemInstruction"]["parts"][0]["text"]
+    assert "カエルは冬眠する。" in instruction
+
+
+def test_generate_trivia(persona):
+    client, session, _ = make(persona, [ok('{"message": "雑学だよ", "expression": "happy", "topic": "宇宙"}')])
+    r = client.generate_trivia(["カエル", "富士山"])
+    assert r.message == "雑学だよ" and r.topic == "宇宙"
+    body = session.calls[0][1]["json"]
+    request = body["contents"][0]["parts"][0]["text"]
+    assert "カエル" in request and "富士山" in request
+    schema = body["generationConfig"]["responseSchema"]
+    assert "topic" in schema["required"]

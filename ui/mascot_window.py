@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
 class MascotWindow(QWidget):
     chat_toggle_requested = Signal()
     clear_history_requested = Signal()
+    stop_requested = Signal()
+    trivia_toggled = Signal(bool)
     always_on_top_changed = Signal(bool)
     quit_requested = Signal()
     moved = Signal(QPoint)
@@ -32,6 +34,14 @@ class MascotWindow(QWidget):
         self._top_action = QAction("最前面に固定", self, checkable=True)
         self._top_action.setChecked(always_on_top)
         self._top_action.toggled.connect(self.set_always_on_top)
+        self._trivia_action = QAction("雑学BGMモード", self, checkable=True)
+        self._trivia_action.toggled.connect(self.trivia_toggled.emit)
+
+    def set_trivia_checked(self, on: bool) -> None:
+        """シグナルを出さずにメニューのチェック表示だけ合わせる。"""
+        self._trivia_action.blockSignals(True)
+        self._trivia_action.setChecked(on)
+        self._trivia_action.blockSignals(False)
 
     # --- 最前面固定 ---
     def is_always_on_top(self) -> bool:
@@ -105,6 +115,9 @@ class MascotWindow(QWidget):
     def build_menu(self) -> QMenu:
         menu = QMenu(self)
         menu.addAction("チャットを表示/非表示", self.chat_toggle_requested.emit)
+        menu.addAction("黙らせる", self.stop_requested.emit)
+        menu.addAction(self._trivia_action)
+        menu.addSeparator()
         menu.addAction(self._top_action)
         menu.addSeparator()
         menu.addAction("会話履歴を削除…", self.clear_history_requested.emit)

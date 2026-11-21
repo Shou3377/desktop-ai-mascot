@@ -64,7 +64,19 @@ class GeminiClient:
         self._sleep = sleep
         self._api_base = api_base.rstrip("/")
 
-    def build_payload(self, history: Sequence[ChatTurn], user_text: str) -> dict:
+    def _instruction(self, base: str, extra: str = "") -> str:
+        p = self._persona
+        text = (
+            f"{base}\n\n"
+            "必ず JSON オブジェクトで返答してください。"
+            f"expression は {list(p.expressions)} のいずれか、"
+            f"motion は {list(p.motions)} のいずれかです。"
+        )
+        return f"{text}\n\n{extra}" if extra else text
+
+    def build_payload(
+        self, history: Sequence[ChatTurn], user_text: str, context: str | None = None
+    ) -> dict:
         p = self._persona
         contents = [
             {"role": t.role, "parts": [{"text": t.text}]}
@@ -72,14 +84,12 @@ class GeminiClient:
             if t.role in ("user", "model") and t.text
         ]
         contents.append({"role": "user", "parts": [{"text": user_text}]})
-        instruction = (
-            f"{p.system_prompt}\n\n"
-            "必ず JSON オブジェクトで返答してください。"
-            f"expression は {list(p.expressions)} のいずれか、"
-            f"motion は {list(p.motions)} のいずれかです。"
-        )
+        extra = ""
+        if context:
+            # 雑学モードで直前に話していた内容 (ユーザーが話題に触れたときのため)
+            extra = f"参考: あなたは直前に、次の雑学をユーザーに話していました。\n{context}"
         return {
-            "systemInstruction": {"parts": [{"text": instruction}]},
+            "systemInstruction": {"parts": [{"text": self._instruction(p.system_prompt, extra)}]},
             "contents": contents,
             "generationConfig": {
                 "responseMimeType": "application/json",
@@ -87,14 +97,37 @@ class GeminiClient:
             },
         }
 
-    def generate(self, history: Sequence[ChatTurn], user_text: str) -> MascotResponse:
+    def build_trivia_payload(self, recent_topics: Sequence[str]) -> dict:
+        p = self._persona
+        request = "雑学を 1 つ話してください。"
+        if recent_topics:
+            request += "\n最近話したテーマ (これらとは別のテーマにすること): " + "、".join(recent_topics)
+        return {
+            "systemInstruction": {"parts": [{"text": self._instruction(p.trivia_prompt or p.system_prompt)}]},
+            "contents": [{"role": "user", "parts": [{"text": request}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseSchema": response_schema(p.expressions, p.motions, with_topic=True),
+                "temperature": 1.2,
+            },
+        }
+
+    def generate(
+        self, history: Sequence[ChatTurn], user_text: str, context: str | None = None
+    ) -> MascotResponse:
+        return self._request(self.build_payload(history, user_text, context))
+
+    def generate_trivia(self, recent_topics: Sequence[str] = ()) -> MascotResponse:
+        """雑学 BGM モード用に、雑学を 1 つ生成する (topic にテーマ名が入る)。"""
+        return self._request(self.build_trivia_payload(recent_topics))
+
+    def _request(self, payload: dict) -> MascotResponse:
         if not self._api_key:
             raise GeminiConfigError("GEMINI_API_KEY が設定されていません。.env を確認してください。")
         if not self._model:
             raise GeminiConfigError("GEMINI_MODEL が設定されていません。.env を確認してください。")
 
         url = f"{self._api_base}/models/{self._model}:generateContent"
-        payload = self.build_payload(history, user_text)
         headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json"}
 
         attempt = 0
