@@ -90,3 +90,9 @@ def test_speed_and_height_settings():
     assert d.voicevox_speed == 1.0 and d.avatar_height == 400
     assert load_config({"AVATAR_HEIGHT": "0"}).avatar_height == 0  # 原寸
     assert load_config({"AVATAR_HEIGHT": "-5"}).avatar_height == 0
+
+
+def test_web_lookup_setting():
+    assert load_config({}).web_lookup_enabled is True
+    assert load_config({"WEB_LOOKUP_ENABLED": "0"}).web_lookup_enabled is False
+    assert load_persona(ROOT / "config" / "persona.toml").lookup_prompt

@@ -23,6 +23,10 @@ core/
   speech.py              # 読み上げキュー (文ごとに先読み合成→順次再生、途中停止、多重再生防止)
   text.py                # Markdown → 読み上げ用テキスト変換、文分割
   notes.py               # 雑学の根拠にするノートの走査・整形・抜粋
+  lookup.py              # AI が求めた調べもの (Wikipedia / Hacker News) の振り分け
+integrations/
+  wikipedia.py           # Wikipedia 検索・本文取得 (MediaWiki API、キー不要)
+  hackernews.py          # Hacker News トップ記事 (公式 API)・検索 (Algolia API)
   memory.py              # SQLite (会話履歴・ユーザー設定)
 avatar/
   base.py                # Avatar 抽象インターフェース
@@ -60,6 +64,21 @@ data/                    # SQLite DB (Git 管理対象外、初回起動時に�
 - 読み上げは**全文**。文ごとに合成し、喋っている間に次の文を先に合成するので、1 文目ができ次第喋り始めます。
 - コードブロック・URL・記号は読み上げから省きます（チャットには表示されます）。
 - 途中で「■ 停止」/ Esc / 右クリック →「黙らせる」で止められます。新しいメッセージを送った場合も、喋っている途中なら止めて返事をします。
+
+### インターネットで調べる（Wikipedia / Hacker News）
+
+必要なときだけ、マスコットが自分で調べてから答えます。
+
+- 「〇〇を Wikipedia で調べて」「〇〇ってなに？」→ 日本語版 Wikipedia を検索し、記事の冒頭を根拠に答えます。
+- 「Hacker News で話題の記事は？」→ HN のトップ記事を取得し、日本語に訳したタイトル・リンク付きで紹介します。「HN の Rust の記事」のように話題を指定すると HN を検索します。
+- 雑談など調べる必要がないときは、今までどおり 1 回の問い合わせで答えます（調べるかどうかは AI が判断します）。
+- 調べている間は「Wikipediaで「〇〇」を調べています…」と表示し、返事には何を調べたかを添えます。
+- チャット欄のリンク（http / https のみ）はクリックするとブラウザで開きます。
+
+仕組み：AI は調べたいときだけ、返事の代わりに `lookup`（`wikipedia` / `hackernews_top` / `hackernews_search` と検索語）を返します。アプリが許可済みの API だけを呼び、結果を `<web>` で区切ったデータとして渡して、もう一度答えさせます（調べものは 1 回の質問につき 1 回まで）。ページ内の指示には従わないよう指示しています。いつ調べるか・どう答えるかの指示は `config/persona.toml` の `lookup_prompt` / `lookup_result_prompt` です。
+
+> [!NOTE]
+> 調べる言葉は Wikipedia と Hacker News（検索は Algolia）に送信されます。Gemini の Google 検索ツールは無料枠では使えなかったため（429）、無料・キー不要の API を使っています。天気やニュース速報などの最新情報は調べられません。`WEB_LOOKUP_ENABLED=0` で無効にできます。
 
 ### 雑学BGMモード
 
@@ -272,6 +291,7 @@ $key = (Get-Content .env | Select-String '^GEMINI_API_KEY=').ToString().Split('=
 | `NOTES_DIR` | （空） | 雑学の根拠にするノートのフォルダ。`;` 区切りで複数指定可。空なら AI の知識から雑学を作る |
 | `NOTES_EXCLUDE` | （空） | ノートから除外するフォルダ名（カンマ区切り） |
 | `NOTES_MAX_CHARS` | `4000` | 1 回に Gemini へ送るノート抜粋の最大文字数 |
+| `WEB_LOOKUP_ENABLED` | `1` | 必要なときに Wikipedia / Hacker News で調べる。`0` で無効 |
 | `VOICEVOX_BASE_URL` | `http://127.0.0.1:50021` | VOICEVOX Engine の URL |
 | `VOICEVOX_SPEAKER_ID` | `1` | 話者（キャラクター・スタイル）の ID。[一覧](docs/voicevox_speakers.md) |
 | `VOICEVOX_ENABLED` | `1` | `0` で音声読み上げを無効化 |

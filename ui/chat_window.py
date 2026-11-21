@@ -5,8 +5,8 @@ import html
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut, QTextDocument
+from PySide6.QtCore import QPoint, QRect, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextDocument
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
 )
@@ -28,10 +28,26 @@ def markdown_to_html(text: str) -> str:
 
 
 class SafeTextBrowser(QTextBrowser):
-    """Markdown 中の画像などの外部リソースを読み込まない QTextBrowser。"""
+    """Markdown 中の画像などの外部リソースを読み込まない QTextBrowser。
+
+    リンクは http / https のものだけ、クリックされたら既定のブラウザで開く。
+    """
+
+    link_opened = Signal(QUrl)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.anchorClicked.connect(self._open_link)
 
     def loadResource(self, type_, name):  # noqa: N802 (Qt のメソッド名)
         return None
+
+    def _open_link(self, url: QUrl) -> None:
+        if url.scheme().lower() in ("http", "https"):
+            QDesktopServices.openUrl(url)
+            self.link_opened.emit(url)
 
 
 @dataclass

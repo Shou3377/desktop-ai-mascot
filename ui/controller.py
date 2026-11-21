@@ -19,6 +19,7 @@ from core.config import Persona
 from core.gemini_client import ChatTurn, GeminiConfigError, GeminiError, GeminiRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
+from core.lookup import WebLookup
 from core.notes import NoteExcerpt, NoteLibrary
 from core.speech import SpeechQueue
 from ui.chat_window import ChatWindow
@@ -32,6 +33,8 @@ class ChatModel(Protocol):
         user_text: str,
         context: str | None = None,
         context_note: NoteExcerpt | None = None,
+        allow_lookup: bool = False,
+        lookup_result=None,
     ) -> MascotResponse: ...
 
     def generate_trivia(
@@ -62,6 +65,7 @@ class MascotController(QObject):
     _reply_failed = Signal(str)
     _trivia_ready = Signal(object)
     _trivia_failed = Signal(object)
+    _lookup_started = Signal(str)
     _speech_started = Signal(object)
     _speech_ended = Signal(object)
     _speech_error = Signal(str, object)
@@ -82,6 +86,7 @@ class MascotController(QObject):
         trivia_gap_ms: int = 1500,
         trivia_retry_ms: int = 60000,
         notes: NoteLibrary | None = None,
+        web: WebLookup | None = None,
     ) -> None:
         super().__init__()
         self._persona = persona
@@ -127,6 +132,11 @@ class MascotController(QObject):
         self._notes = notes
         self._recent_notes: list[str] = self._load_recent_notes()
         self._notes_missing_shown = False
+
+        # インターネットでの調べもの (None なら調べない)
+        self._web = web
+        self._lookup_label: str | None = None  # 今の返事のために調べている/調べた内容
+        self._lookup_started.connect(self._on_lookup_started)
 
         self._reply_ready.connect(self._on_reply)
         self._reply_failed.connect(self._on_failure)
@@ -210,6 +220,7 @@ class MascotController(QObject):
         # 演出中に返事が届いた場合は、既読が付くまで保留する。
         self._sending = True
         self._pending = None
+        self._lookup_label = None
         self._chat.begin_sending()
         self._executor.submit(self._work, history, text, context)
         QTimer.singleShot(self._send_delay_ms, lambda: self._finish_sending(text))
@@ -229,19 +240,40 @@ class MascotController(QObject):
         self._chat.mark_last_user_read()
         pending, self._pending = self._pending, None
         if pending is None:
-            self._chat.show_status(f"{self._persona.name} が考え中…")
+            self._chat.show_status(self._thinking_status())
         elif pending[0] == "reply":
             self._on_reply(pending[1])
         else:
             self._on_failure(pending[1])
 
+    def _thinking_status(self) -> str:
+        if self._lookup_label:
+            return f"{self._lookup_label}を調べています…"
+        return f"{self._persona.name} が考え中…"
+
+    @Slot(str)
+    def _on_lookup_started(self, label: str) -> None:
+        if self._closed:
+            return
+        self._lookup_label = label
+        if not self._sending:  # 送信演出中なら、既読が付いたときに表示する
+            self._chat.show_status(self._thinking_status())
+
     def _work(self, history: list[ChatTurn], text: str, trivia) -> None:
+        """ワーカースレッド: 返事を生成する。AI が調べものを求めたら、調べてからもう一度生成する。"""
         try:
-            if trivia is None:
-                resp = self._model.generate(history, text)
-            else:
+            kwargs = {}
+            if trivia is not None:
                 message, note = trivia  # 直前の雑学と、その根拠ノートを文脈として渡す
-                resp = self._model.generate(history, text, context=message, context_note=note)
+                kwargs = {"context": message, "context_note": note}
+            if self._web is None:
+                resp = self._model.generate(history, text, **kwargs)
+            else:
+                resp = self._model.generate(history, text, allow_lookup=True, **kwargs)
+                if resp.lookup is not None:
+                    self._lookup_started.emit(resp.lookup.label)
+                    result = self._web.run(resp.lookup)  # 調べものは 1 回まで
+                    resp = self._model.generate(history, text, lookup_result=result, **kwargs)
         except GeminiError as e:
             self._reply_failed.emit(str(e))
         except Exception as e:  # 想定外でもアプリは落とさない
@@ -302,7 +334,8 @@ class MascotController(QObject):
         if kind == REPLY:
             self._chat.set_busy(False)
             self._chat.show_status("")
-            self._chat.append_mascot(resp.message)
+            label = f"{self._lookup_label}を調べました" if self._lookup_label else ""
+            self._chat.append_mascot(resp.message, note=label)
         else:
             label = f"雑学「{resp.topic}」" if resp.topic else "雑学"
             if note is not None:

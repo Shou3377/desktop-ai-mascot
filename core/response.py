@@ -6,6 +6,9 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
+from core.lookup import SOURCES as LOOKUP_SOURCES
+from core.lookup import LookupRequest
+
 MAX_MESSAGE_LENGTH = 10000
 
 
@@ -15,9 +18,15 @@ class MascotResponse:
     expression: str
     motion: str | None = None
     topic: str | None = None  # 雑学モードのテーマ名
+    lookup: LookupRequest | None = None  # AI が「調べたい」と求めた内容
 
 
-def response_schema(expressions: Iterable[str], motions: Iterable[str], with_topic: bool = False) -> dict:
+def response_schema(
+    expressions: Iterable[str],
+    motions: Iterable[str],
+    with_topic: bool = False,
+    with_lookup: bool = False,
+) -> dict:
     """Gemini の responseSchema (OpenAPI サブセット) を返す。"""
     schema = {
         "type": "OBJECT",
@@ -31,7 +40,29 @@ def response_schema(expressions: Iterable[str], motions: Iterable[str], with_top
     if with_topic:
         schema["properties"]["topic"] = {"type": "STRING"}
         schema["required"].append("topic")
+    if with_lookup:
+        schema["properties"]["lookup"] = {
+            "type": "OBJECT",
+            "properties": {
+                "source": {"type": "STRING", "enum": ["none", *LOOKUP_SOURCES]},
+                "query": {"type": "STRING"},
+            },
+            "required": ["source"],
+        }
     return schema
+
+
+def _parse_lookup(value) -> LookupRequest | None:
+    if not isinstance(value, dict):
+        return None
+    source = value.get("source")
+    if not isinstance(source, str) or source not in LOOKUP_SOURCES:
+        return None  # "none" や未知の値は「調べない」
+    query = value.get("query")
+    query = query.strip()[:200] if isinstance(query, str) else ""
+    if source in ("wikipedia", "hackernews_search") and not query:
+        return None
+    return LookupRequest(source, query)
 
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
@@ -75,7 +106,10 @@ def parse_response(
         motion = None
     topic = data.get("topic")
     topic = topic.strip()[:50] if isinstance(topic, str) and topic.strip() else None
-    return MascotResponse(message=_clip(message.strip()), expression=expression, motion=motion, topic=topic)
+    return MascotResponse(
+        message=_clip(message.strip()), expression=expression, motion=motion, topic=topic,
+        lookup=_parse_lookup(data.get("lookup")),
+    )
 
 
 def _clip(text: str) -> str:

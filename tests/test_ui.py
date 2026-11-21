@@ -749,3 +749,114 @@ def test_talking_image_is_shown_continuously_by_default(qapp, persona, tmp_path)
     assert frames == {TALKING}  # 交互に切り替わらない
     a.stop_talking()
     assert a.current_frame == "happy"
+
+
+# ================= インターネットでの調べもの =================
+
+class LookupModel(FakeModel):
+    """allow_lookup=True のとき、最初は調べものを求める。"""
+
+    def __init__(self, first, final):
+        super().__init__(final)
+        self.first = first
+        self.kwargs = []
+
+    def generate(self, history, text, context=None, context_note=None, allow_lookup=False, lookup_result=None):
+        self.kwargs.append({"allow_lookup": allow_lookup, "lookup_result": lookup_result})
+        if allow_lookup and lookup_result is None and self.first is not None:
+            return self.first
+        return super().generate(history, text, context, context_note)
+
+
+class FakeWeb:
+    def __init__(self, delay=0.0):
+        self.requests = []
+        self.delay = delay
+
+    def run(self, request):
+        from core.lookup import LookupResult
+
+        self.requests.append(request)
+        time.sleep(self.delay)
+        return LookupResult(request, f"結果:{request.query}")
+
+
+def _env_with_web(env, model, web, **kw):
+    ctrl, memory, avatar, mascot, chat, _, speech = env(MascotResponse("unused", "normal"), **kw)
+    ctrl._model = model
+    ctrl._web = web
+    return ctrl, memory, chat, speech
+
+
+def test_lookup_then_answer(env):
+    from core.lookup import LookupRequest
+
+    model = LookupModel(
+        MascotResponse("ちょっと調べてみるね", "normal", lookup=LookupRequest("wikipedia", "動的計画法")),
+        MascotResponse("動的計画法は**部分問題**の答えを再利用する方法だよ。", "happy"),
+    )
+    web = FakeWeb(delay=0.3)
+    ctrl, memory, chat, speech = _env_with_web(env, model, web)
+    chat.message_submitted.emit("動的計画法ってWikipediaだと何て書いてある？")
+    assert wait_until(lambda: "を調べています" in chat.status.text(), 2.0)
+    assert "Wikipediaで「動的計画法」" in chat.status.text()
+    assert wait_until(lambda: not chat.busy, 3.0)
+    assert web.requests == [LookupRequest("wikipedia", "動的計画法")]
+    assert model.kwargs[0]["allow_lookup"] is True
+    assert model.kwargs[1]["lookup_result"].text == "結果:動的計画法"
+    log = chat.log.toPlainText()
+    assert "部分問題" in log and "ちょっと調べてみるね" not in log  # 途中の一言は出さない
+    assert "Wikipediaで「動的計画法」を調べました" in log
+    assert speech.said == ["動的計画法は**部分問題**の答えを再利用する方法だよ。"]
+    assert memory.recent_turns(2)[-1].text.startswith("動的計画法は")
+    ctrl.shutdown()
+
+
+def test_normal_chat_does_not_lookup(env):
+    model = LookupModel(None, MascotResponse("やっほー", "happy"))
+    web = FakeWeb()
+    ctrl, memory, chat, speech = _env_with_web(env, model, web)
+    chat.message_submitted.emit("こんにちは")
+    assert wait_until(lambda: not chat.busy, 2.0)
+    assert web.requests == [] and len(model.kwargs) == 1  # 雑談は 1 回の問い合わせだけ
+    assert "調べました" not in chat.log.toPlainText()
+    ctrl.shutdown()
+
+
+def test_lookup_disabled_never_offers_lookup(env):
+    model = LookupModel(None, MascotResponse("やっほー", "happy"))
+    ctrl, memory, chat, speech = _env_with_web(env, model, None)
+    chat.message_submitted.emit("HN見て")
+    assert wait_until(lambda: not chat.busy, 2.0)
+    assert model.kwargs == [{"allow_lookup": False, "lookup_result": None}]
+    ctrl.shutdown()
+
+
+def test_lookup_status_waits_for_read_receipt(env):
+    from core.lookup import LookupRequest
+
+    model = LookupModel(
+        MascotResponse("見てくるね", "normal", lookup=LookupRequest("hackernews_top")),
+        MascotResponse("今日の HN だよ", "happy"),
+    )
+    ctrl, memory, chat, speech = _env_with_web(env, model, FakeWeb(delay=0.8), send_delay_ms=300, read_delay_ms=100)
+    chat.message_submitted.emit("HNで話題のは？")
+    wait_until(lambda: False, 0.15)
+    assert chat.status.text() == "送信中…"  # 演出中は上書きしない
+    assert wait_until(lambda: "Hacker News のトップ記事を調べています" in chat.status.text(), 2.0)
+    assert wait_until(lambda: not chat.busy, 3.0)
+    ctrl.shutdown()
+
+
+def test_links_open_only_http(qapp, monkeypatch):
+    from PySide6.QtCore import QUrl
+
+    from ui import chat_window
+
+    opened = []
+    monkeypatch.setattr(chat_window.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    chat = ChatWindow("テスト")
+    chat.log.anchorClicked.emit(QUrl("https://news.ycombinator.com/item?id=1"))
+    chat.log.anchorClicked.emit(QUrl("file:///C:/Windows/System32/cmd.exe"))
+    chat.log.anchorClicked.emit(QUrl("javascript:alert(1)"))
+    assert opened == ["https://news.ycombinator.com/item?id=1"]

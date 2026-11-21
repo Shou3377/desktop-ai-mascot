@@ -23,6 +23,8 @@ class Persona:
     history_turns: int = 20
     trivia_prompt: str = ""
     trivia_notes_prompt: str = ""
+    lookup_prompt: str = ""
+    lookup_result_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class AppConfig:
     notes_dirs: tuple[Path, ...]
     notes_exclude: tuple[str, ...]
     notes_max_chars: int
+    web_lookup_enabled: bool
     voicevox_base_url: str
     voicevox_speaker_id: int
     voicevox_enabled: bool
@@ -83,6 +86,8 @@ def load_persona(path: Path) -> Persona:
         history_turns=int(p.get("history_turns", 20)),
         trivia_prompt=prompt("trivia_prompt"),
         trivia_notes_prompt=prompt("trivia_notes_prompt"),
+        lookup_prompt=prompt("lookup_prompt"),
+        lookup_result_prompt=prompt("lookup_result_prompt"),
     )
 
 
@@ -137,6 +142,7 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         ),
         notes_exclude=tuple(x.strip() for x in (env.get("NOTES_EXCLUDE") or "").split(",") if x.strip()),
         notes_max_chars=max(500, _int(env.get("NOTES_MAX_CHARS"), 4000)),
+        web_lookup_enabled=_bool(env.get("WEB_LOOKUP_ENABLED"), True),
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),

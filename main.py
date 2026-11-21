@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from avatar.png_avatar import PngAvatar
 from core.config import ConfigError, load_config
 from core.gemini_client import GeminiClient
+from core.lookup import default_web_lookup
 from core.memory import Memory
 from core.notes import NoteLibrary
 from core.speech import SpeechQueue, default_player
@@ -59,6 +60,7 @@ def main() -> int:
             NoteLibrary(config.notes_dirs, config.notes_exclude, max_chars=config.notes_max_chars)
             if config.notes_dirs else None
         ),
+        web=default_web_lookup() if config.web_lookup_enabled else None,
     )
     if config.voicevox_enabled:
         voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id, speed=speed)
