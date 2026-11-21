@@ -13,9 +13,11 @@ from core.memory import Memory
 from core.notes import NoteLibrary
 from core.speech import SpeechQueue, default_player
 from core.voicevox import VoicevoxClient
+from integrations.wikipedia import WikipediaClient
 from ui.chat_window import ChatWindow
 from ui.controller import (
-    SETTING_HEIGHT, SETTING_ON_TOP, SETTING_POS, SETTING_SPEED, MascotController, parse_position,
+    SETTING_HEIGHT, SETTING_ON_TOP, SETTING_POS, SETTING_SPEED, SETTING_TRIVIA_SOURCE,
+    MascotController, parse_position,
     saved_number,
 )
 from ui.mascot_window import MascotWindow
@@ -61,6 +63,8 @@ def main() -> int:
             if config.notes_dirs else None
         ),
         web=default_web_lookup() if config.web_lookup_enabled else None,
+        wikipedia=WikipediaClient(),
+        trivia_source=memory.get_setting(SETTING_TRIVIA_SOURCE) or config.trivia_source,
     )
     if config.voicevox_enabled:
         voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id, speed=speed)

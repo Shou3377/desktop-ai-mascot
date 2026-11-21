@@ -23,6 +23,7 @@ class Persona:
     history_turns: int = 20
     trivia_prompt: str = ""
     trivia_notes_prompt: str = ""
+    trivia_wikipedia_prompt: str = ""
     lookup_prompt: str = ""
     lookup_result_prompt: str = ""
 
@@ -39,6 +40,7 @@ class AppConfig:
     notes_exclude: tuple[str, ...]
     notes_max_chars: int
     web_lookup_enabled: bool
+    trivia_source: str
     voicevox_base_url: str
     voicevox_speaker_id: int
     voicevox_enabled: bool
@@ -86,6 +88,7 @@ def load_persona(path: Path) -> Persona:
         history_turns=int(p.get("history_turns", 20)),
         trivia_prompt=prompt("trivia_prompt"),
         trivia_notes_prompt=prompt("trivia_notes_prompt"),
+        trivia_wikipedia_prompt=prompt("trivia_wikipedia_prompt"),
         lookup_prompt=prompt("lookup_prompt"),
         lookup_result_prompt=prompt("lookup_result_prompt"),
     )
@@ -109,6 +112,16 @@ def _float(value: str | None, default: float) -> float:
         return float(value) if value not in (None, "") else default
     except ValueError:
         return default
+
+
+TRIVIA_SOURCES = ("auto", "notes", "wikipedia", "ai")
+# 雑学のネタ元の表示名 (auto は「ノートがあればノート、無ければ AI の知識」)
+TRIVIA_SOURCE_LABELS = {"notes": "ノート", "wikipedia": "Wikipedia（ランダムな記事）", "ai": "AI の知識"}
+
+
+def _trivia_source(value: str | None) -> str:
+    v = (value or "").strip().lower()
+    return v if v in TRIVIA_SOURCES else "auto"
 
 
 def _path(value: str | None, default: Path) -> Path:
@@ -143,6 +156,7 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         notes_exclude=tuple(x.strip() for x in (env.get("NOTES_EXCLUDE") or "").split(",") if x.strip()),
         notes_max_chars=max(500, _int(env.get("NOTES_MAX_CHARS"), 4000)),
         web_lookup_enabled=_bool(env.get("WEB_LOOKUP_ENABLED"), True),
+        trivia_source=_trivia_source(env.get("TRIVIA_SOURCE")),
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),

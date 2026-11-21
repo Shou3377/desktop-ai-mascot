@@ -15,11 +15,12 @@ from PySide6.QtCore import QObject, QPoint, QTimer, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
 
 from avatar.base import Avatar
-from core.config import Persona
+from core.config import TRIVIA_SOURCE_LABELS, Persona
 from core.gemini_client import ChatTurn, GeminiConfigError, GeminiError, GeminiRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
 from core.lookup import WebLookup
+from integrations.http import LookupError_
 from core.notes import NoteExcerpt, NoteLibrary
 from core.speech import SpeechQueue
 from ui.chat_window import ChatWindow
@@ -46,6 +47,7 @@ SETTING_ON_TOP = "always_on_top"
 SETTING_POS = "window_pos"
 SETTING_SPEED = "voice_speed"
 SETTING_HEIGHT = "avatar_height"
+SETTING_TRIVIA_SOURCE = "trivia_source"
 SETTING_TRIVIA_TOPICS = "trivia_topics"
 SETTING_TRIVIA_NOTES = "trivia_notes"
 MAX_RECENT_TOPICS = 30
@@ -87,6 +89,8 @@ class MascotController(QObject):
         trivia_retry_ms: int = 60000,
         notes: NoteLibrary | None = None,
         web: WebLookup | None = None,
+        wikipedia=None,  # random_article() を持つもの (雑学のネタを Wikipedia にするとき)
+        trivia_source: str = "auto",
     ) -> None:
         super().__init__()
         self._persona = persona
@@ -131,7 +135,12 @@ class MascotController(QObject):
         # 雑学の根拠にするノート (None なら AI の知識から雑学を作る)
         self._notes = notes
         self._recent_notes: list[str] = self._load_recent_notes()
-        self._notes_missing_shown = False
+        # 雑学のネタ元: auto / notes / wikipedia / ai
+        self._wikipedia = wikipedia
+        self._trivia_source = trivia_source if trivia_source in TRIVIA_SOURCE_LABELS or trivia_source == "auto" else "auto"
+        self._source_missing_shown: set[str] = set()
+        mascot_window.set_current_trivia_source(self.effective_trivia_source(), self.available_trivia_sources())
+        mascot_window.trivia_source_selected.connect(self.set_trivia_source)
 
         # インターネットでの調べもの (None なら調べない)
         self._web = web
@@ -338,10 +347,15 @@ class MascotController(QObject):
             self._chat.append_mascot(resp.message, note=label)
         else:
             label = f"雑学「{resp.topic}」" if resp.topic else "雑学"
-            if note is not None:
+            shown = resp.message
+            if note is not None and note.kind == "wikipedia":
+                label += f"　Wikipedia: {note.title}"
+                if note.url:  # 出典リンクは表示だけ (読み上げはしない)
+                    shown += f"\n\n出典: [Wikipedia「{note.title}」]({note.url})"
+            elif note is not None:
                 label += f"　ノート: {note.label}"
                 self._remember_note(note.path)
-            self._chat.append_mascot(resp.message, note=label)
+            self._chat.append_mascot(shown, note=label)
             self._last_trivia = (resp.message, note)
             if resp.topic:
                 self._remember_topic(resp.topic)
@@ -471,18 +485,25 @@ class MascotController(QObject):
         if current_started and self._trivia_next is None and not self._trivia_inflight:
             self._trivia_inflight = True
             self._trivia_executor.submit(
-                self._trivia_work, list(self._recent_topics), list(self._recent_notes)
+                self._trivia_work, list(self._recent_topics), list(self._recent_notes),
+                self.effective_trivia_source(),
             )
 
-    def _trivia_work(self, recent: list[str], recent_notes: list[str]) -> None:
-        """ワーカースレッド: ノートを選び (ファイル I/O)、雑学を生成する。"""
+    def _trivia_work(self, recent: list[str], recent_notes: list[str], source: str) -> None:
+        """ワーカースレッド: ネタ (ノート / Wikipedia の記事) を選び、雑学を生成する。"""
         try:
             note = None
-            if self._notes is not None:
+            if source == "notes" and self._notes is not None:
                 count = len(self._notes.list_notes())
                 # 半分くらいのノートを一巡するまでは、同じノートを選ばない
                 avoid = recent_notes[-max(1, count // 2):] if count > 1 else []
                 note = self._notes.pick(avoid)
+            elif source == "wikipedia" and self._wikipedia is not None:
+                try:
+                    article = self._wikipedia.random_article()
+                except LookupError_:
+                    article = None
+                note = NoteExcerpt.from_wikipedia(article) if article else None
             if note is not None:
                 resp = self._model.generate_trivia(recent, note=note)
             else:
@@ -490,19 +511,47 @@ class MascotController(QObject):
         except Exception as e:  # GeminiError 以外もここで受けてモードを継続させる
             self._trivia_failed.emit(e)
         else:
-            self._trivia_ready.emit((resp, note))
+            self._trivia_ready.emit((resp, note, source))
 
     @Slot(object)
     def _on_trivia_ready(self, item) -> None:
         self._trivia_inflight = False
         if self._closed or not self._trivia_on:
             return
-        resp, note = item
-        if self._notes is not None and note is None and not self._notes_missing_shown:
-            self._notes_missing_shown = True
-            self._chat.show_status(f"ノートが見つからないため、一般の雑学を話します（{self._notes.describe()}）", error=True)
+        resp, note, source = item
+        if note is None and source != "ai" and source not in self._source_missing_shown:
+            self._source_missing_shown.add(source)
+            where = f"ノート（{self._notes.describe()}）" if source == "notes" and self._notes else "Wikipedia の記事"
+            self._chat.show_status(f"{where}を取得できなかったため、AI の知識から雑学を話します", error=True)
         self._trivia_next = (resp, note)
         self._pump_trivia()
+
+    # --- 雑学のネタ元 ---
+    def available_trivia_sources(self) -> list[str]:
+        sources = []
+        if self._notes is not None:
+            sources.append("notes")
+        if self._wikipedia is not None:
+            sources.append("wikipedia")
+        return sources + ["ai"]
+
+    def effective_trivia_source(self) -> str:
+        """設定 (auto 含む) から、実際に使うネタ元を決める。"""
+        available = self.available_trivia_sources()
+        if self._trivia_source == "auto":
+            return "notes" if "notes" in available else "ai"
+        return self._trivia_source if self._trivia_source in available else "ai"
+
+    @Slot(str)
+    def set_trivia_source(self, source: str) -> None:
+        if source not in self.available_trivia_sources() + ["auto"]:
+            return
+        self._trivia_source = source
+        self._memory.set_setting(SETTING_TRIVIA_SOURCE, source)
+        self._mascot.set_current_trivia_source(self.effective_trivia_source(), self.available_trivia_sources())
+        self._trivia_next = None  # 前のネタ元で用意した雑学は使わない
+        self._source_missing_shown.discard(source)
+        self._chat.show_status(f"雑学のネタ: {TRIVIA_SOURCE_LABELS[self.effective_trivia_source()]}")
 
     @Slot(object)
     def _on_trivia_failed(self, error: Exception) -> None:

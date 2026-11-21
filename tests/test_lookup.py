@@ -161,3 +161,35 @@ def test_schema_with_lookup():
     ]
     assert "lookup" not in schema["required"]
     assert "lookup" not in response_schema(EXPR, ("idle",))["properties"]
+
+
+def test_wikipedia_random_article_picks_long_normal_article():
+    class RandomSession:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, params=None, headers=None, timeout=None):
+            self.calls.append(params)
+            if params.get("generator") == "random":
+                return R({"query": {"pages": {
+                    "1": {"pageid": 1, "title": "短い駅", "length": 500},
+                    "2": {"pageid": 2, "title": "曖昧", "length": 9000, "pageprops": {"disambiguation": ""}},
+                    "3": {"pageid": 3, "title": "駅の一覧", "length": 50000},
+                    "4": {"pageid": 4, "title": "面白い記事", "length": 8000},
+                }}})
+            assert params["pageids"] == 4  # 曖昧さ回避・一覧を除いた最長の記事
+            return R({"query": {"pages": {"4": {"title": "面白い記事", "fullurl": "https://ja.wikipedia.org/wiki/X",
+                                                "extract": "本文" * 300}}}})
+
+    a = WikipediaClient(session=RandomSession()).random_article()
+    assert a["title"] == "面白い記事" and a["url"].endswith("/X") and len(a["text"]) >= 300
+
+
+def test_wikipedia_random_article_none_when_all_short():
+    class ShortSession:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if params.get("generator") == "random":
+                return R({"query": {"pages": {"1": {"pageid": 1, "title": "A", "length": 100}}}})
+            return R({"query": {"pages": {"1": {"title": "A", "extract": "短い"}}}})
+
+    assert WikipediaClient(session=ShortSession()).random_article() is None

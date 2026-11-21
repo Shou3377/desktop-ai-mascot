@@ -33,6 +33,33 @@ class WikipediaClient:
         except (requests.RequestException, ValueError) as e:
             raise LookupError_(f"Wikipedia に接続できませんでした: {type(e).__name__}") from e
 
+    def random_article(self, candidates: int = 10, min_chars: int = 300) -> dict | None:
+        """ランダムな記事を 1 つ返す: {"title", "url", "text"}。見つからなければ None。
+
+        ランダムな記事は書きかけ (スタブ) や曖昧さ回避が多いため、候補を複数取って
+        曖昧さ回避・一覧記事を除き、本文の長い記事を選ぶ。
+        """
+        data = self._get({
+            "action": "query", "generator": "random", "grnnamespace": 0, "grnlimit": candidates,
+            "prop": "info|pageprops", "ppprop": "disambiguation",
+        })
+        pages = [
+            p for p in ((data.get("query") or {}).get("pages") or {}).values()
+            if "disambiguation" not in (p.get("pageprops") or {})
+            and not any(word in p.get("title", "") for word in ("一覧", "年表"))
+        ]
+        pages.sort(key=lambda p: p.get("length", 0), reverse=True)
+        for page in pages[:3]:
+            detail = self._get({
+                "action": "query", "prop": "extracts|info", "inprop": "url", "explaintext": 1,
+                "exchars": self._max_chars, "pageids": page["pageid"],
+            })
+            info = next(iter(((detail.get("query") or {}).get("pages") or {}).values()), {})
+            text = (info.get("extract") or "").strip()
+            if len(text) >= min_chars:
+                return {"title": info.get("title", page.get("title", "")), "url": info.get("fullurl", ""), "text": text}
+        return None
+
     def lookup(self, query: str) -> str:
         """検索して、最も関連する記事の冒頭と、ほかの候補の題名をテキストで返す。"""
         query = query.strip()

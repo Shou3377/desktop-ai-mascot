@@ -210,3 +210,19 @@ def test_no_lookup_by_default(persona):
     client, session, _ = make(persona, [ok('{"message": "やあ", "expression": "happy"}')])
     client.generate([], "こんにちは")
     assert "lookup" not in session.calls[0][1]["json"]["generationConfig"]["responseSchema"]["properties"]
+
+
+def test_trivia_from_wikipedia_uses_wikipedia_prompt(persona):
+    from dataclasses import replace
+
+    from core.notes import NoteExcerpt
+
+    persona = replace(persona, trivia_prompt="雑学。", trivia_notes_prompt="ノート用。", trivia_wikipedia_prompt="Wiki用。")
+    client, session, _ = make(persona, [ok('{"message": "x", "expression": "happy", "topic": "t"}')])
+    note = NoteExcerpt.from_wikipedia({"title": "富士山", "url": "https://ja.wikipedia.org/wiki/Fuji", "text": "本文"})
+    client.generate_trivia([], note=note)
+    body = session.calls[0][1]["json"]
+    system = body["systemInstruction"]["parts"][0]["text"]
+    request = body["contents"][0]["parts"][0]["text"]
+    assert "Wiki用。" in system and "ノート用。" not in system
+    assert "Wikipedia 記事「富士山」" in request

@@ -5,6 +5,8 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
 
+from core.config import TRIVIA_SOURCE_LABELS
+
 SPEED_PRESETS = (0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0)
 HEIGHT_PRESETS = (150, 200, 250, 300, 400, 500, 600, 0)  # 0 は原寸
 
@@ -19,6 +21,7 @@ class MascotWindow(QWidget):
     moved = Signal(QPoint)
     speed_selected = Signal(float)
     height_selected = Signal(int)  # 0 は原寸
+    trivia_source_selected = Signal(str)
 
     def __init__(self, avatar_widget: QWidget, always_on_top: bool = True) -> None:
         super().__init__()
@@ -43,6 +46,8 @@ class MascotWindow(QWidget):
         self._trivia_action.toggled.connect(self.trivia_toggled.emit)
         self._speed: float | None = None  # None: 音声無効なので速度メニューを出さない
         self._height = 0
+        self._trivia_source: str | None = None
+        self._trivia_sources: list[str] = []
 
     def set_trivia_checked(self, on: bool) -> None:
         """シグナルを出さずにメニューのチェック表示だけ合わせる。"""
@@ -127,6 +132,10 @@ class MascotWindow(QWidget):
     def set_current_height(self, height: int) -> None:
         self._height = height
 
+    def set_current_trivia_source(self, source: str, available: list[str]) -> None:
+        self._trivia_source = source
+        self._trivia_sources = list(available)
+
     def resize_keeping_feet(self) -> None:
         """アバターの大きさが変わったとき、下端の中央 (足元) の位置を保ってウィンドウを合わせる。"""
         old = self.frameGeometry()
@@ -157,6 +166,10 @@ class MascotWindow(QWidget):
         menu.addAction("黙らせる", self.stop_requested.emit)
         menu.addAction(self._trivia_action)
         menu.addSeparator()
+        self._add_choice_menu(
+            menu, "雑学のネタ", self._trivia_sources, self._trivia_source,
+            lambda v: TRIVIA_SOURCE_LABELS.get(v, v), self.trivia_source_selected.emit,
+        )
         self._add_choice_menu(
             menu, "読み上げ速度", SPEED_PRESETS, self._speed,
             lambda v: f"{v:g} 倍" + ("（標準）" if v == 1.0 else ""), self.speed_selected.emit,

@@ -637,7 +637,7 @@ def test_trivia_falls_back_when_no_notes(env, tmp_path):
     ctrl.set_trivia_mode(True)
     assert wait_until(lambda: len(speech.said) == 1, 2.0)
     assert model.trivia_notes == [None]
-    assert "ノートが見つからない" in chat.status.text()
+    assert "を取得できなかったため" in chat.status.text()
     ctrl.shutdown()
 
 
@@ -869,3 +869,92 @@ def test_line_breaks_are_displayed(qapp):
     assert "1行目\n2行目" in plain  # 1 回の改行がつながらない
     assert "3段落目\nまだ続く" in plain  # <br> 以降が消えない
     assert "x\ny" in plain and "<br>" not in plain
+
+
+# ================= 雑学のネタ元 (Wikipedia ランダム記事) =================
+
+class FakeWikipedia:
+    def __init__(self, fail=False):
+        self.calls = 0
+        self.fail = fail
+
+    def random_article(self):
+        from integrations.http import LookupError_
+
+        self.calls += 1
+        if self.fail:
+            raise LookupError_("接続できません")
+        return {"title": f"記事{self.calls}", "url": f"https://ja.wikipedia.org/wiki/A{self.calls}",
+                "text": "とても面白い記事の本文です。" * 20}
+
+
+def _env_with_sources(env, tmp_path, *, notes=False, wikipedia=None, source="auto", **kw):
+    lib = _make_notes(tmp_path, ["a.md"]) if notes else None
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), notes=lib, **kw)
+    # コンストラクタ引数で渡すのと同じ状態にする
+    ctrl._wikipedia = wikipedia
+    ctrl._trivia_source = source
+    mascot.set_current_trivia_source(ctrl.effective_trivia_source(), ctrl.available_trivia_sources())
+    return ctrl, memory, mascot, chat, model, speech
+
+
+def test_effective_trivia_source(env, tmp_path):
+    ctrl, *_ = _env_with_sources(env, tmp_path, notes=True, wikipedia=FakeWikipedia())
+    assert ctrl.available_trivia_sources() == ["notes", "wikipedia", "ai"]
+    assert ctrl.effective_trivia_source() == "notes"  # auto はノート優先
+    ctrl._trivia_source = "wikipedia"
+    assert ctrl.effective_trivia_source() == "wikipedia"
+    ctrl.shutdown()
+    ctrl, *_ = _env_with_sources(env, tmp_path / "2", notes=False, wikipedia=None, source="notes")
+    assert ctrl.available_trivia_sources() == ["ai"]
+    assert ctrl.effective_trivia_source() == "ai"  # 使えないネタ元は AI にフォールバック
+    ctrl.shutdown()
+
+
+def test_trivia_from_random_wikipedia(env, tmp_path):
+    wiki = FakeWikipedia()
+    ctrl, memory, mascot, chat, model, speech = _env_with_sources(
+        env, tmp_path, notes=True, wikipedia=wiki, source="wikipedia", auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    note = model.trivia_notes[0]
+    assert note.kind == "wikipedia" and note.title == "記事1" and note.url.endswith("/A1")
+    assert speech.said[0] == "雑学その1です。"  # 出典リンクは読み上げない
+    speech.start(speech.tags[0])
+    assert wait_until(lambda: "Wikipedia: 記事1" in chat.log.toPlainText(), 1.0)
+    assert 'href="https://ja.wikipedia.org/wiki/A1"' in chat.log.toHtml()  # 出典リンクを表示
+    # Wikipedia の記事はノートの使用履歴に入れない
+    from ui.controller import SETTING_TRIVIA_NOTES
+    assert memory.get_setting(SETTING_TRIVIA_NOTES) is None
+    # 直後の質問には記事の抜粋を文脈として渡す
+    chat.message_submitted.emit("もっと詳しく")
+    assert wait_until(lambda: model.calls, 2.0)
+    assert model.context_notes[-1].kind == "wikipedia"
+    ctrl.shutdown()
+
+
+def test_wikipedia_failure_falls_back_to_ai(env, tmp_path):
+    ctrl, memory, mascot, chat, model, speech = _env_with_sources(
+        env, tmp_path, wikipedia=FakeWikipedia(fail=True), source="wikipedia", auto_speech=False)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    assert model.trivia_notes == [None]
+    assert "Wikipedia の記事を取得できなかった" in chat.status.text()
+    ctrl.shutdown()
+
+
+def test_trivia_source_menu(env, tmp_path):
+    from ui.controller import SETTING_TRIVIA_SOURCE
+
+    ctrl, memory, mascot, chat, model, speech = _env_with_sources(env, tmp_path, notes=True, wikipedia=FakeWikipedia())
+    sub = next(a.menu() for a in mascot.build_menu().actions() if a.text() == "雑学のネタ")
+    labels = [a.text() for a in sub.actions()]
+    assert labels == ["ノート", "Wikipedia（ランダムな記事）", "AI の知識"]
+    assert next(a for a in sub.actions() if a.isChecked()).text() == "ノート"
+    next(a for a in sub.actions() if a.text().startswith("Wikipedia")).trigger()
+    assert ctrl.effective_trivia_source() == "wikipedia"
+    assert memory.get_setting(SETTING_TRIVIA_SOURCE) == "wikipedia"
+    assert "Wikipedia" in chat.status.text()
+    sub = next(a.menu() for a in mascot.build_menu().actions() if a.text() == "雑学のネタ")
+    assert next(a for a in sub.actions() if a.isChecked()).text().startswith("Wikipedia")
+    ctrl.shutdown()

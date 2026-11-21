@@ -96,3 +96,9 @@ def test_web_lookup_setting():
     assert load_config({}).web_lookup_enabled is True
     assert load_config({"WEB_LOOKUP_ENABLED": "0"}).web_lookup_enabled is False
     assert load_persona(ROOT / "config" / "persona.toml").lookup_prompt
+
+
+def test_trivia_source_setting():
+    assert load_config({}).trivia_source == "auto"
+    assert load_config({"TRIVIA_SOURCE": "Wikipedia"}).trivia_source == "wikipedia"
+    assert load_config({"TRIVIA_SOURCE": "random"}).trivia_source == "auto"

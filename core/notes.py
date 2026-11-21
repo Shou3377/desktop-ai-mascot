@@ -26,14 +26,24 @@ _HEADING_LINE = re.compile(r"^#{1,6}\s")
 
 @dataclass(frozen=True)
 class NoteExcerpt:
-    path: str  # ノートフォルダからの相対パス (表示・重複回避用)
+    """雑学の根拠にする文章の抜粋 (ローカルノート、または Wikipedia の記事)。"""
+
+    path: str  # ノートフォルダからの相対パス (表示・重複回避用)。Wikipedia なら "wikipedia:記事名"
     title: str
     text: str  # Gemini に渡す抜粋
+    kind: str = "note"  # "note" または "wikipedia"
+    url: str = ""  # 出典の URL (Wikipedia のとき)
 
     @property
     def label(self) -> str:
+        if self.kind == "wikipedia":
+            return self.title
         p = self.path
         return p[: -len(Path(p).suffix)] if Path(p).suffix else p
+
+    @classmethod
+    def from_wikipedia(cls, article: dict) -> "NoteExcerpt":
+        return cls(f"wikipedia:{article['title']}", article["title"], article["text"], "wikipedia", article.get("url", ""))
 
 
 def clean_note(text: str) -> str:
