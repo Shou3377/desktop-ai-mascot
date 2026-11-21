@@ -639,3 +639,102 @@ def test_trivia_falls_back_when_no_notes(env, tmp_path):
     assert model.trivia_notes == [None]
     assert "ノートが見つからない" in chat.status.text()
     ctrl.shutdown()
+
+
+# ================= 読み上げ速度・サイズ =================
+
+class FakeSynth:
+    def __init__(self, speed=1.0):
+        self._speed = speed
+
+    @property
+    def speed(self):
+        return self._speed
+
+    @speed.setter
+    def speed(self, v):
+        self._speed = max(0.5, min(2.0, v))
+
+
+def test_avatar_height_scaling(qapp, persona, tmp_path):
+    from PySide6.QtGui import QPixmap, Qt as QtGui_Qt
+
+    pm = QPixmap(400, 800)
+    pm.fill(QtGui_Qt.GlobalColor.red)
+    pm.save(str(tmp_path / "normal.png"))
+    a = PngAvatar(tmp_path, persona.expressions, "normal")
+    assert (a.widget.width(), a.widget.height()) == (400, 800)  # 原寸
+    a.set_height(300)
+    assert a.height == 300 and (a.widget.width(), a.widget.height()) == (150, 300)  # 縦横比を保つ
+    a.set_expression("happy")  # 仮画像も同じ高さで描き直す
+    assert a.widget.height() == 300
+    a.start_talking()
+    assert a.widget.height() == 300
+    a.stop_talking()
+    a.set_height(None)
+    assert a.height is None and a.widget.height() == 220  # 仮画像の原寸
+    a.set_height(5)
+    assert a.height == 50  # 下限
+    assert PngAvatar(tmp_path, persona.expressions, "normal", height=200).widget.height() == 200
+
+
+def test_size_menu_changes_avatar_and_is_saved(env):
+    from ui.controller import SETTING_HEIGHT
+
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"))
+    menu = mascot.build_menu()
+    size_menu = next(a.menu() for a in menu.actions() if a.text() == "サイズ")
+    action = next(a for a in size_menu.actions() if a.text() == "高さ 150px")
+    action.trigger()
+    assert avatar.height == 150 and avatar.widget.height() == 150
+    assert memory.get_setting(SETTING_HEIGHT) == "150"
+    menu = mascot.build_menu()
+    size_menu = next(a.menu() for a in menu.actions() if a.text() == "サイズ")
+    assert next(a for a in size_menu.actions() if a.isChecked()).text() == "高さ 150px"
+    next(a for a in size_menu.actions() if a.text() == "原寸").trigger()
+    assert avatar.height is None and memory.get_setting(SETTING_HEIGHT) == "0"
+    ctrl.shutdown()
+
+
+def test_resize_keeps_feet_position(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"))
+    mascot.show()
+    mascot.move(500, 300)
+    before = mascot.frameGeometry()
+    ctrl.set_avatar_height(110)
+    after = mascot.frameGeometry()
+    assert abs(after.bottom() - before.bottom()) <= 1
+    assert abs(after.center().x() - before.center().x()) <= 1
+    assert after.height() < before.height()
+    mascot.hide()
+    ctrl.shutdown()
+
+
+def test_speed_menu(env):
+    from ui.controller import SETTING_SPEED
+
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"))
+    menu_titles = [a.text() for a in mascot.build_menu().actions()]
+    assert "読み上げ速度" not in menu_titles  # 合成器が無い (音声無効) ときは出さない
+    synth = FakeSynth(1.3)
+    ctrl.attach_speech(speech, synthesizer=synth)
+    speed_menu = next(a.menu() for a in mascot.build_menu().actions() if a.text() == "読み上げ速度")
+    labels = [a.text() for a in speed_menu.actions()]
+    assert "1.3 倍" in labels and "1 倍（標準）" in labels  # .env の値もプリセットに加わる
+    assert next(a for a in speed_menu.actions() if a.isChecked()).text() == "1.3 倍"
+    next(a for a in speed_menu.actions() if a.text() == "1.6 倍").trigger()
+    assert synth.speed == 1.6 and memory.get_setting(SETTING_SPEED) == "1.6"
+    assert "1.6" in chat.status.text()
+    ctrl.shutdown()
+
+
+def test_saved_number(tmp_path):
+    from ui.controller import saved_number
+
+    m = Memory(tmp_path / "s.db")
+    assert saved_number(m, "k", 1.0) == 1.0
+    m.set_setting("k", "1.4")
+    assert saved_number(m, "k", 1.0) == 1.4
+    m.set_setting("k", "broken")
+    assert saved_number(m, "k", 2.0) == 2.0
+    m.close()

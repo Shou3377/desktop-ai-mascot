@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# 立ち絵は大きな画像が多いため、既定では高さ 400px に縮小して表示する (0 で原寸)
+DEFAULT_AVATAR_HEIGHT = 400
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,8 @@ class AppConfig:
     voicevox_base_url: str
     voicevox_speaker_id: int
     voicevox_enabled: bool
+    voicevox_speed: float
+    avatar_height: int
     database_path: Path
     assets_dir: Path
     persona: Persona = field(repr=False)
@@ -136,6 +140,8 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),
+        voicevox_speed=_float(env.get("VOICEVOX_SPEED"), 1.0),
+        avatar_height=max(0, _int(env.get("AVATAR_HEIGHT"), DEFAULT_AVATAR_HEIGHT)),
         database_path=_path(env.get("DATABASE_PATH"), PROJECT_ROOT / "data" / "mascot.db"),
         assets_dir=_path(env.get("ASSETS_DIR"), PROJECT_ROOT / "assets" / "png"),
         persona=load_persona(persona_path),

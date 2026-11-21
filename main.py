@@ -13,7 +13,10 @@ from core.notes import NoteLibrary
 from core.speech import SpeechQueue, default_player
 from core.voicevox import VoicevoxClient
 from ui.chat_window import ChatWindow
-from ui.controller import SETTING_ON_TOP, SETTING_POS, MascotController, parse_position
+from ui.controller import (
+    SETTING_HEIGHT, SETTING_ON_TOP, SETTING_POS, SETTING_SPEED, MascotController, parse_position,
+    saved_number,
+)
 from ui.mascot_window import MascotWindow
 
 
@@ -32,8 +35,13 @@ def main() -> int:
     memory = Memory(config.database_path)
     always_on_top = memory.get_setting(SETTING_ON_TOP, "1") == "1"
 
-    avatar = PngAvatar(config.assets_dir, persona.expressions, persona.default_expression)
+    # 右クリックメニューで選んだ値があればそれを、無ければ .env の値を使う
+    height = int(saved_number(memory, SETTING_HEIGHT, config.avatar_height))
+    speed = saved_number(memory, SETTING_SPEED, config.voicevox_speed)
+
+    avatar = PngAvatar(config.assets_dir, persona.expressions, persona.default_expression, height=height)
     mascot = MascotWindow(avatar.widget, always_on_top=always_on_top)
+    mascot.set_current_height(avatar.height or 0)
     chat = ChatWindow(persona.name)
 
     gemini = GeminiClient(
@@ -53,8 +61,10 @@ def main() -> int:
         ),
     )
     if config.voicevox_enabled:
-        voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id)
-        controller.attach_speech(SpeechQueue(voicevox, default_player(), **controller.speech_callbacks()))
+        voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id, speed=speed)
+        controller.attach_speech(
+            SpeechQueue(voicevox, default_player(), **controller.speech_callbacks()), synthesizer=voicevox
+        )
 
     mascot.quit_requested.connect(app.quit)
     app.aboutToQuit.connect(controller.shutdown)

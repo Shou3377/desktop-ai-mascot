@@ -81,3 +81,12 @@ def test_name_placeholder_in_prompts(tmp_path):
     f.write_text('[persona]\nname="宵"\nsystem_prompt="私は{name}。"\ntrivia_prompt="{name}の雑学"\n', encoding="utf-8")
     p = load_persona(f)
     assert p.system_prompt == "私は宵。" and p.trivia_prompt == "宵の雑学"
+
+
+def test_speed_and_height_settings():
+    cfg = load_config({"VOICEVOX_SPEED": "1.3", "AVATAR_HEIGHT": "350"})
+    assert cfg.voicevox_speed == 1.3 and cfg.avatar_height == 350
+    d = load_config({})
+    assert d.voicevox_speed == 1.0 and d.avatar_height == 400
+    assert load_config({"AVATAR_HEIGHT": "0"}).avatar_height == 0  # 原寸
+    assert load_config({"AVATAR_HEIGHT": "-5"}).avatar_height == 0

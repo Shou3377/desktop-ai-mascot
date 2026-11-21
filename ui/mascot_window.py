@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QMouseEvent
+from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
+
+SPEED_PRESETS = (0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0)
+HEIGHT_PRESETS = (150, 200, 250, 300, 400, 500, 600, 0)  # 0 は原寸
 
 
 class MascotWindow(QWidget):
@@ -14,6 +17,8 @@ class MascotWindow(QWidget):
     always_on_top_changed = Signal(bool)
     quit_requested = Signal()
     moved = Signal(QPoint)
+    speed_selected = Signal(float)
+    height_selected = Signal(int)  # 0 は原寸
 
     def __init__(self, avatar_widget: QWidget, always_on_top: bool = True) -> None:
         super().__init__()
@@ -36,6 +41,8 @@ class MascotWindow(QWidget):
         self._top_action.toggled.connect(self.set_always_on_top)
         self._trivia_action = QAction("雑学BGMモード", self, checkable=True)
         self._trivia_action.toggled.connect(self.trivia_toggled.emit)
+        self._speed: float | None = None  # None: 音声無効なので速度メニューを出さない
+        self._height = 0
 
     def set_trivia_checked(self, on: bool) -> None:
         """シグナルを出さずにメニューのチェック表示だけ合わせる。"""
@@ -112,12 +119,52 @@ class MascotWindow(QWidget):
         menu = self.build_menu()
         menu.exec(event.globalPos())
 
+    # --- 読み上げ速度・サイズ (メニューのチェック表示用に現在値を持つ) ---
+    def set_current_speed(self, speed: float | None) -> None:
+        """None なら読み上げ速度メニューを出さない (音声無効時)。"""
+        self._speed = speed
+
+    def set_current_height(self, height: int) -> None:
+        self._height = height
+
+    def resize_keeping_feet(self) -> None:
+        """アバターの大きさが変わったとき、下端の中央 (足元) の位置を保ってウィンドウを合わせる。"""
+        old = self.frameGeometry()
+        self.adjustSize()
+        new = self.frameGeometry()
+        self.move(old.center().x() - new.width() // 2, old.bottom() - new.height() + 1)
+
+    @staticmethod
+    def _add_choice_menu(menu: QMenu, title: str, presets, current, label, emit) -> None:
+        if current is None:
+            return
+        sub = menu.addMenu(title)
+        group = QActionGroup(sub)
+        values = list(presets)
+        if current not in values:  # .env で指定した値など、プリセットに無い値も選べるようにする
+            values.append(current)
+            values.sort(key=lambda v: (v == 0, v))
+        for value in values:
+            action = sub.addAction(label(value))
+            action.setCheckable(True)
+            action.setChecked(value == current)
+            group.addAction(action)
+            action.triggered.connect(lambda _=False, v=value: emit(v))
+
     def build_menu(self) -> QMenu:
         menu = QMenu(self)
         menu.addAction("チャットを表示/非表示", self.chat_toggle_requested.emit)
         menu.addAction("黙らせる", self.stop_requested.emit)
         menu.addAction(self._trivia_action)
         menu.addSeparator()
+        self._add_choice_menu(
+            menu, "読み上げ速度", SPEED_PRESETS, self._speed,
+            lambda v: f"{v:g} 倍" + ("（標準）" if v == 1.0 else ""), self.speed_selected.emit,
+        )
+        self._add_choice_menu(
+            menu, "サイズ", HEIGHT_PRESETS, self._height,
+            lambda v: "原寸" if v == 0 else f"高さ {v}px", self.height_selected.emit,
+        )
         menu.addAction(self._top_action)
         menu.addSeparator()
         menu.addAction("会話履歴を削除…", self.clear_history_requested.emit)

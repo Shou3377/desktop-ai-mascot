@@ -38,7 +38,20 @@ def test_synthesize():
     assert s.calls[0][0] == "http://h:1/audio_query"
     assert s.calls[0][1]["params"] == {"text": "こんにちは", "speaker": 7}
     assert s.calls[1][0] == "http://h:1/synthesis"
-    assert s.calls[1][1]["json"] == {"q": 1}
+    assert s.calls[1][1]["json"] == {"q": 1, "speedScale": 1.0}
+
+
+def test_speed_is_applied_and_clamped():
+    s = S([R(body={"speedScale": 1.0}), R(content=b"wav"), R(body={}), R(content=b"wav")])
+    v = VoicevoxClient(session=s, speed=1.5)
+    v.synthesize("a")
+    assert s.calls[1][1]["json"]["speedScale"] == 1.5
+    v.speed = 9  # 範囲外は 0.5〜2.0 に丸める
+    assert v.speed == 2.0
+    v.synthesize("b")
+    assert s.calls[3][1]["json"]["speedScale"] == 2.0
+    assert VoicevoxClient(speed=0.1).speed == 0.5
+    assert VoicevoxClient(speed="x").speed == 1.0
 
 
 def test_engine_not_running():

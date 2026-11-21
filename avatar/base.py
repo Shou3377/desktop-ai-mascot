@@ -11,3 +11,6 @@ class Avatar(ABC):
 
     @abstractmethod
     def stop_talking(self) -> None: ...
+
+    def set_height(self, height: int | None) -> None:
+        """表示の高さ (px) を変える。None なら素材の原寸。対応しない実装では何もしない。"""

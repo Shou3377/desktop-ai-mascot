@@ -16,6 +16,8 @@ from avatar.base import Avatar
 
 TALKING = "talking"
 PLACEHOLDER_SIZE = 220
+MIN_HEIGHT = 50
+MAX_HEIGHT = 2000
 
 
 class PngAvatar(Avatar):
@@ -27,10 +29,13 @@ class PngAvatar(Avatar):
         size: int = PLACEHOLDER_SIZE,
         mouth_interval_ms: int = 150,
         parent: QWidget | None = None,
+        height: int | None = None,
     ) -> None:
         self._default = default_expression
         self._size = size
-        self._pixmaps: dict[str, QPixmap] = {}
+        self._pixmaps: dict[str, QPixmap] = {}  # 素材 (原寸)
+        self._scaled: dict[str, QPixmap] = {}  # 表示サイズに拡大縮小したもの (キャッシュ)
+        self._height: int | None = None
         self.placeholder_used: list[str] = []
         for name in dict.fromkeys([default_expression, *expressions, TALKING]):
             self._pixmaps[name] = self._load(assets_dir / f"{name}.png", name)
@@ -46,7 +51,7 @@ class PngAvatar(Avatar):
         self._timer = QTimer(self.widget)
         self._timer.setInterval(mouth_interval_ms)
         self._timer.timeout.connect(self._toggle_mouth)
-        self._render()
+        self.set_height(height)
 
     # --- Avatar API ---
     def set_expression(self, expression: str) -> None:
@@ -67,6 +72,16 @@ class PngAvatar(Avatar):
         self._timer.stop()
         self._render()
 
+    def set_height(self, height: int | None) -> None:
+        """表示の高さ (論理 px) を変える。None / 0 以下なら素材の原寸。"""
+        self._height = max(MIN_HEIGHT, min(MAX_HEIGHT, int(height))) if height and height > 0 else None
+        self._scaled.clear()
+        self._render()
+
+    @property
+    def height(self) -> int | None:
+        return self._height
+
     # --- 状態参照 (テスト・UI 用) ---
     @property
     def expression(self) -> str:
@@ -85,10 +100,26 @@ class PngAvatar(Avatar):
         self._mouth_open = not self._mouth_open
         self._render()
 
+    def _frame(self, name: str) -> QPixmap:
+        if self._height is None:
+            return self._pixmaps[name]
+        pm = self._scaled.get(name)
+        if pm is None:
+            # 高 DPI 画面でもぼやけないよう、物理ピクセルで作ってから倍率を設定する
+            dpr = max(1.0, self.widget.devicePixelRatioF())
+            target = max(1, round(self._height * dpr))
+            if name in self.placeholder_used:
+                pm = draw_placeholder(name, target)  # 仮画像は描き直したほうがきれい
+            else:
+                pm = self._pixmaps[name].scaledToHeight(target, Qt.TransformationMode.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            self._scaled[name] = pm
+        return pm
+
     def _render(self) -> None:
-        pm = self._pixmaps[self.current_frame]
+        pm = self._frame(self.current_frame)
         self.widget.setPixmap(pm)
-        self.widget.setFixedSize(pm.size())
+        self.widget.setFixedSize(pm.deviceIndependentSize().toSize())
 
     def _load(self, path: Path, name: str) -> QPixmap:
         if path.is_file():

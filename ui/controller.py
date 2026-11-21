@@ -41,6 +41,8 @@ class ChatModel(Protocol):
 
 SETTING_ON_TOP = "always_on_top"
 SETTING_POS = "window_pos"
+SETTING_SPEED = "voice_speed"
+SETTING_HEIGHT = "avatar_height"
 SETTING_TRIVIA_TOPICS = "trivia_topics"
 SETTING_TRIVIA_NOTES = "trivia_notes"
 MAX_RECENT_TOPICS = 30
@@ -89,6 +91,7 @@ class MascotController(QObject):
         self._mascot = mascot_window
         self._chat = chat_window
         self._speech = speech
+        self._synth = None  # 読み上げ速度を変えられる合成器 (attach_speech で設定)
         self._confirm = confirm or self._confirm_dialog
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemini")
         self._trivia_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trivia")
@@ -145,6 +148,8 @@ class MascotController(QObject):
             lambda on: self._memory.set_setting(SETTING_ON_TOP, "1" if on else "0")
         )
         mascot_window.moved.connect(self._save_position)
+        mascot_window.speed_selected.connect(self.set_speech_speed)
+        mascot_window.height_selected.connect(self.set_avatar_height)
 
     # --- SpeechQueue 用コールバック (ワーカースレッドから呼ばれる → signal へ) ---
     def speech_callbacks(self) -> dict:
@@ -155,8 +160,29 @@ class MascotController(QObject):
             "on_dropped": self._speech_dropped.emit,
         }
 
-    def attach_speech(self, speech: SpeechQueue | None) -> None:
+    def attach_speech(self, speech: SpeechQueue | None, synthesizer=None) -> None:
+        """読み上げキューと、速度を変えられる合成器 (VoicevoxClient) を接続する。"""
         self._speech = speech
+        self._synth = synthesizer
+        self._mascot.set_current_speed(getattr(synthesizer, "speed", None))
+
+    # --- 読み上げ速度・サイズ ---
+    @Slot(float)
+    def set_speech_speed(self, speed: float) -> None:
+        if self._synth is None:
+            return
+        self._synth.speed = speed  # 範囲外は合成器側で丸める
+        actual = self._synth.speed
+        self._mascot.set_current_speed(actual)
+        self._memory.set_setting(SETTING_SPEED, str(actual))
+        self._chat.show_status(f"読み上げ速度: {actual:g} 倍（次に喋る文から反映）")
+
+    @Slot(int)
+    def set_avatar_height(self, height: int) -> None:
+        self._avatar.set_height(height if height > 0 else None)
+        self._mascot.set_current_height(max(0, height))
+        self._mascot.resize_keeping_feet()
+        self._memory.set_setting(SETTING_HEIGHT, str(max(0, height)))
 
     # --- 起動時 ---
     def load_history_into_chat(self) -> None:
@@ -517,6 +543,14 @@ class MascotController(QObject):
         self._trivia_executor.shutdown(wait=False, cancel_futures=True)
         if self._speech is not None:
             self._speech.shutdown()
+
+
+def saved_number(memory: Memory, key: str, default: float) -> float:
+    """保存済みの数値設定 (メニューで選んだ値) を返す。無い・壊れていれば default。"""
+    try:
+        return float(memory.get_setting(key, "") or default)
+    except ValueError:
+        return default
 
 
 def parse_position(value: str | None) -> QPoint | None:
