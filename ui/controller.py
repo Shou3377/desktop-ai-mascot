@@ -19,6 +19,7 @@ from core.config import Persona
 from core.gemini_client import ChatTurn, GeminiConfigError, GeminiError, GeminiRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
+from core.notes import NoteExcerpt, NoteLibrary
 from core.speech import SpeechQueue
 from ui.chat_window import ChatWindow
 from ui.mascot_window import MascotWindow
@@ -26,16 +27,24 @@ from ui.mascot_window import MascotWindow
 
 class ChatModel(Protocol):
     def generate(
-        self, history: Sequence[ChatTurn], user_text: str, context: str | None = None
+        self,
+        history: Sequence[ChatTurn],
+        user_text: str,
+        context: str | None = None,
+        context_note: NoteExcerpt | None = None,
     ) -> MascotResponse: ...
 
-    def generate_trivia(self, recent_topics: Sequence[str] = ()) -> MascotResponse: ...
+    def generate_trivia(
+        self, recent_topics: Sequence[str] = (), note: NoteExcerpt | None = None
+    ) -> MascotResponse: ...
 
 
 SETTING_ON_TOP = "always_on_top"
 SETTING_POS = "window_pos"
 SETTING_TRIVIA_TOPICS = "trivia_topics"
+SETTING_TRIVIA_NOTES = "trivia_notes"
 MAX_RECENT_TOPICS = 30
+MAX_RECENT_NOTES = 200
 
 REPLY = "reply"
 TRIVIA = "trivia"
@@ -70,6 +79,7 @@ class MascotController(QObject):
         read_delay_ms: int = 1000,
         trivia_gap_ms: int = 1500,
         trivia_retry_ms: int = 60000,
+        notes: NoteLibrary | None = None,
     ) -> None:
         super().__init__()
         self._persona = persona
@@ -104,11 +114,16 @@ class MascotController(QObject):
         # 雑学 BGM モード
         self._trivia_on = False
         self._trivia_inflight = False
-        self._trivia_next: MascotResponse | None = None
+        self._trivia_next: tuple[MascotResponse, NoteExcerpt | None] | None = None
         self._trivia_tag: int | None = None  # 予約中・再生中の雑学
         self._trivia_waiting = False  # 次の雑学までの間 (タイマー待ち)
-        self._last_trivia: str | None = None
+        # 直前に話した雑学 (本文, 根拠ノート)。次の会話で文脈として渡す
+        self._last_trivia: tuple[str, NoteExcerpt | None] | None = None
         self._recent_topics: list[str] = self._load_topics()
+        # 雑学の根拠にするノート (None なら AI の知識から雑学を作る)
+        self._notes = notes
+        self._recent_notes: list[str] = self._load_recent_notes()
+        self._notes_missing_shown = False
 
         self._reply_ready.connect(self._on_reply)
         self._reply_failed.connect(self._on_failure)
@@ -194,9 +209,13 @@ class MascotController(QObject):
         else:
             self._on_failure(pending[1])
 
-    def _work(self, history: list[ChatTurn], text: str, context: str | None) -> None:
+    def _work(self, history: list[ChatTurn], text: str, trivia) -> None:
         try:
-            resp = self._model.generate(history, text, context=context)
+            if trivia is None:
+                resp = self._model.generate(history, text)
+            else:
+                message, note = trivia  # 直前の雑学と、その根拠ノートを文脈として渡す
+                resp = self._model.generate(history, text, context=message, context_note=note)
         except GeminiError as e:
             self._reply_failed.emit(str(e))
         except Exception as e:  # 想定外でもアプリは落とさない
@@ -234,31 +253,37 @@ class MascotController(QObject):
         self._schedule_trivia(self._trivia_gap_ms)
 
     # ================= 音声とセリフ表示 =================
-    def _speak(self, kind: str, resp: MascotResponse, interrupt: bool) -> bool:
+    def _speak(self, kind: str, resp: MascotResponse, interrupt: bool, note: NoteExcerpt | None = None) -> bool:
         """音声を予約する。予約できなければ False (呼び出し側ですぐ表示する)。"""
         if self._speech is None:
             return False
         self._next_tag += 1
         tag = self._next_tag
-        self._awaiting_voice[tag] = (kind, resp)
+        self._awaiting_voice[tag] = (kind, resp, note)
         self._tag_kind[tag] = kind
+        # say() の中で (同期的に) 開始・終了が通知されても取りこぼさないよう、先に記録する
+        if kind == TRIVIA:
+            self._trivia_tag = tag
         if self._speech.say(resp.message, interrupt=interrupt, tag=tag):
-            if kind == TRIVIA:
-                self._trivia_tag = tag
             return True
         self._awaiting_voice.pop(tag, None)
         self._tag_kind.pop(tag, None)
+        if kind == TRIVIA and self._trivia_tag == tag:
+            self._trivia_tag = None
         return False
 
-    def _show(self, kind: str, resp: MascotResponse) -> None:
+    def _show(self, kind: str, resp: MascotResponse, note: NoteExcerpt | None = None) -> None:
         if kind == REPLY:
             self._chat.set_busy(False)
             self._chat.show_status("")
             self._chat.append_mascot(resp.message)
         else:
-            note = f"雑学「{resp.topic}」" if resp.topic else "雑学"
-            self._chat.append_mascot(resp.message, note=note)
-            self._last_trivia = resp.message
+            label = f"雑学「{resp.topic}」" if resp.topic else "雑学"
+            if note is not None:
+                label += f"　ノート: {note.label}"
+                self._remember_note(note.path)
+            self._chat.append_mascot(resp.message, note=label)
+            self._last_trivia = (resp.message, note)
             if resp.topic:
                 self._remember_topic(resp.topic)
         self._avatar.set_expression(resp.expression)
@@ -321,7 +346,7 @@ class MascotController(QObject):
             # 声が出なかったときは、読み終える時間を空けてから次へ (API の連打を防ぐ)
             delay = self._trivia_gap_ms
             if voiceless and self._last_trivia:
-                delay = reading_time_ms(self._last_trivia)
+                delay = reading_time_ms(self._last_trivia[0])
             self._schedule_trivia(delay)
         self._update_stop_button()
 
@@ -377,31 +402,47 @@ class MascotController(QObject):
         if not self._trivia_on or self._closed or self._conversation_active:
             return
         if self._trivia_tag is None and not self._trivia_waiting and self._trivia_next is not None:
-            resp, self._trivia_next = self._trivia_next, None
-            if not self._speak(TRIVIA, resp, interrupt=False):
-                self._show(TRIVIA, resp)  # 音声なし: 表示して読み終える頃に次へ
+            (resp, note), self._trivia_next = self._trivia_next, None
+            if not self._speak(TRIVIA, resp, interrupt=False, note=note):
+                self._show(TRIVIA, resp, note)  # 音声なし: 表示して読み終える頃に次へ
                 self._schedule_trivia(reading_time_ms(resp.message))
             return  # 次の取得は、この雑学を喋り始めてから (テーマを既出として伝えるため)
         # 何も喋っていない、または今の雑学を喋り始めた後なら、次の 1 本を先に取得しておく
         current_started = self._trivia_tag is None or self._trivia_tag not in self._awaiting_voice
         if current_started and self._trivia_next is None and not self._trivia_inflight:
             self._trivia_inflight = True
-            self._trivia_executor.submit(self._trivia_work, list(self._recent_topics))
+            self._trivia_executor.submit(
+                self._trivia_work, list(self._recent_topics), list(self._recent_notes)
+            )
 
-    def _trivia_work(self, recent: list[str]) -> None:
+    def _trivia_work(self, recent: list[str], recent_notes: list[str]) -> None:
+        """ワーカースレッド: ノートを選び (ファイル I/O)、雑学を生成する。"""
         try:
-            resp = self._model.generate_trivia(recent)
+            note = None
+            if self._notes is not None:
+                count = len(self._notes.list_notes())
+                # 半分くらいのノートを一巡するまでは、同じノートを選ばない
+                avoid = recent_notes[-max(1, count // 2):] if count > 1 else []
+                note = self._notes.pick(avoid)
+            if note is not None:
+                resp = self._model.generate_trivia(recent, note=note)
+            else:
+                resp = self._model.generate_trivia(recent)
         except Exception as e:  # GeminiError 以外もここで受けてモードを継続させる
             self._trivia_failed.emit(e)
         else:
-            self._trivia_ready.emit(resp)
+            self._trivia_ready.emit((resp, note))
 
     @Slot(object)
-    def _on_trivia_ready(self, resp: MascotResponse) -> None:
+    def _on_trivia_ready(self, item) -> None:
         self._trivia_inflight = False
         if self._closed or not self._trivia_on:
             return
-        self._trivia_next = resp
+        resp, note = item
+        if self._notes is not None and note is None and not self._notes_missing_shown:
+            self._notes_missing_shown = True
+            self._chat.show_status(f"ノートが見つからないため、一般の雑学を話します（{self._notes.root}）", error=True)
+        self._trivia_next = (resp, note)
         self._pump_trivia()
 
     @Slot(object)
@@ -427,6 +468,17 @@ class MascotController(QObject):
         except ValueError:
             return []
         return [t for t in topics if isinstance(t, str)][-MAX_RECENT_TOPICS:]
+
+    def _load_recent_notes(self) -> list[str]:
+        try:
+            paths = json.loads(self._memory.get_setting(SETTING_TRIVIA_NOTES, "[]") or "[]")
+        except ValueError:
+            return []
+        return [p for p in paths if isinstance(p, str)][-MAX_RECENT_NOTES:]
+
+    def _remember_note(self, path: str) -> None:
+        self._recent_notes = ([p for p in self._recent_notes if p != path] + [path])[-MAX_RECENT_NOTES:]
+        self._memory.set_setting(SETTING_TRIVIA_NOTES, json.dumps(self._recent_notes, ensure_ascii=False))
 
     def _remember_topic(self, topic: str) -> None:
         self._recent_topics = [t for t in self._recent_topics if t != topic] + [topic]

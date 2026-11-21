@@ -59,3 +59,19 @@ def test_default_expression_added_if_missing(tmp_path):
     f.write_text('[persona]\nexpressions=["happy"]\ndefault_expression="normal"\n', encoding="utf-8")
     p = load_persona(f)
     assert p.expressions[0] == "normal"
+
+
+def test_notes_settings(tmp_path):
+    cfg = load_config({"NOTES_DIR": str(tmp_path), "NOTES_EXCLUDE": "copilot, testslog ,", "NOTES_MAX_CHARS": "2000"})
+    assert cfg.notes_dir == tmp_path
+    assert cfg.notes_exclude == ("copilot", "testslog")
+    assert cfg.notes_max_chars == 2000
+    assert load_config({}).notes_dir is None
+    assert load_config({"NOTES_DIR": "  "}).notes_dir is None
+
+
+def test_name_placeholder_in_prompts(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text('[persona]\nname="宵"\nsystem_prompt="私は{name}。"\ntrivia_prompt="{name}の雑学"\n', encoding="utf-8")
+    p = load_persona(f)
+    assert p.system_prompt == "私は宵。" and p.trivia_prompt == "宵の雑学"

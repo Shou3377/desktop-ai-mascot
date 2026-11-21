@@ -36,16 +36,20 @@ class FakeModel:
         self.contexts = []
         self.trivia = list(trivia)  # MascotResponse または Exception を順に返す
         self.trivia_calls = []
+        self.trivia_notes = []
+        self.context_notes = []
 
-    def generate(self, history, text, context=None):
+    def generate(self, history, text, context=None, context_note=None):
         self.calls.append((list(history), text))
         self.contexts.append(context)
+        self.context_notes.append(context_note)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
 
-    def generate_trivia(self, recent_topics=()):
+    def generate_trivia(self, recent_topics=(), note=None):
         self.trivia_calls.append(list(recent_topics))
+        self.trivia_notes.append(note)
         n = len(self.trivia_calls)
         item = self.trivia.pop(0) if self.trivia else MascotResponse(f"雑学その{n}です。", "happy", topic=f"テーマ{n}")
         if isinstance(item, Exception):
@@ -101,7 +105,7 @@ class FakeSpeech:
 @pytest.fixture
 def env(qapp, persona, tmp_path):
     def build(result, confirm=lambda *a: True, send_delay_ms=0, read_delay_ms=0, auto_speech=True,
-              trivia=(), trivia_gap_ms=0, trivia_retry_ms=1000, with_speech=True):
+              trivia=(), trivia_gap_ms=0, trivia_retry_ms=1000, with_speech=True, notes=None):
         memory = Memory(tmp_path / "t.db")
         avatar = PngAvatar(tmp_path / "no_assets", persona.expressions, persona.default_expression)
         mascot = MascotWindow(avatar.widget)
@@ -112,7 +116,7 @@ def env(qapp, persona, tmp_path):
                                 speech=speech if with_speech else None,
                                 confirm=confirm, send_delay_ms=send_delay_ms,
                                 read_delay_ms=read_delay_ms, trivia_gap_ms=trivia_gap_ms,
-                                trivia_retry_ms=trivia_retry_ms)
+                                trivia_retry_ms=trivia_retry_ms, notes=notes)
         speech.callbacks = ctrl.speech_callbacks()
         return ctrl, memory, avatar, mascot, chat, model, speech
 
@@ -577,3 +581,61 @@ def test_heading_without_newline_is_fixed(qapp):
     doc_text.append_mascot("説明するね。## 動的計画法とは\n\n本文です。")
     assert "##" not in doc_text.log.toPlainText()
     assert "<h2" in html_text or "font-size" in html_text
+
+
+# ================= ノートを根拠にした雑学 =================
+
+def _make_notes(tmp_path, names):
+    from core.notes import NoteLibrary
+
+    root = tmp_path / "notes"
+    for rel in names:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"# {p.stem}\n" + f"{p.stem}についてのノート本文です。" * 10, encoding="utf-8")
+    return NoteLibrary(root)
+
+
+def test_trivia_is_based_on_notes(env, tmp_path):
+    from ui.controller import SETTING_TRIVIA_NOTES
+
+    lib = _make_notes(tmp_path, ["02-暗号/PKI.md"])
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("返事", "normal"), auto_speech=False, notes=lib)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    note = model.trivia_notes[0]
+    assert note is not None and note.path == "02-暗号/PKI.md" and "PKIについて" in note.text
+    speech.start(speech.tags[0])
+    assert wait_until(lambda: "ノート: 02-暗号/PKI" in chat.log.toPlainText(), 1.0)
+    assert json.loads(memory.get_setting(SETTING_TRIVIA_NOTES)) == ["02-暗号/PKI.md"]
+    # 雑学の後の質問には、根拠ノートも文脈として渡す
+    chat.message_submitted.emit("今の話もっと詳しく")
+    assert wait_until(lambda: model.calls, 2.0)
+    assert model.contexts[-1] == "雑学その1です。"
+    assert model.context_notes[-1].path == "02-暗号/PKI.md"
+    ctrl.shutdown()
+
+
+def test_trivia_rotates_through_notes(env, tmp_path):
+    lib = _make_notes(tmp_path, ["a.md", "b.md", "c.md", "d.md"])
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), notes=lib)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(model.trivia_notes) >= 3, 3.0)
+    ctrl.set_trivia_mode(False)
+    paths = [n.path for n in model.trivia_notes[:3]]
+    # 直近 (ノート数の半分) に使ったノートは連続して選ばれない
+    assert paths[0] != paths[1] and paths[1] != paths[2]
+    ctrl.shutdown()
+
+
+def test_trivia_falls_back_when_no_notes(env, tmp_path):
+    from core.notes import NoteLibrary
+
+    lib = NoteLibrary(tmp_path / "empty")
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), auto_speech=False, notes=lib)
+    ctrl.set_trivia_mode(True)
+    assert wait_until(lambda: len(speech.said) == 1, 2.0)
+    assert model.trivia_notes == [None]
+    assert "ノートが見つからない" in chat.status.text()
+    ctrl.shutdown()

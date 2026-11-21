@@ -9,6 +9,7 @@ from avatar.png_avatar import PngAvatar
 from core.config import ConfigError, load_config
 from core.gemini_client import GeminiClient
 from core.memory import Memory
+from core.notes import NoteLibrary
 from core.speech import SpeechQueue, default_player
 from core.voicevox import VoicevoxClient
 from ui.chat_window import ChatWindow
@@ -46,6 +47,10 @@ def main() -> int:
         send_delay_ms=config.send_delay_ms,
         read_delay_ms=config.read_delay_ms,
         trivia_gap_ms=config.trivia_gap_ms,
+        notes=(
+            NoteLibrary(config.notes_dir, config.notes_exclude, max_chars=config.notes_max_chars)
+            if config.notes_dir else None
+        ),
     )
     if config.voicevox_enabled:
         voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id)

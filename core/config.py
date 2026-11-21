@@ -20,6 +20,7 @@ class Persona:
     default_motion: str = "idle"
     history_turns: int = 20
     trivia_prompt: str = ""
+    trivia_notes_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,9 @@ class AppConfig:
     send_delay_ms: int
     read_delay_ms: int
     trivia_gap_ms: int
+    notes_dir: Path | None
+    notes_exclude: tuple[str, ...]
+    notes_max_chars: int
     voicevox_base_url: str
     voicevox_speaker_id: int
     voicevox_enabled: bool
@@ -60,15 +64,21 @@ def load_persona(path: Path) -> Persona:
     default_motion = p.get("default_motion", "idle")
     if default_motion not in motions:
         motions = (default_motion, *motions)
+    name = str(p.get("name", "マスコット"))
+
+    def prompt(key: str) -> str:
+        return str(p.get(key, "")).strip().replace("{name}", name)
+
     return Persona(
-        name=str(p.get("name", "マスコット")),
-        system_prompt=str(p.get("system_prompt", "")).strip(),
+        name=name,
+        system_prompt=prompt("system_prompt"),
         expressions=expressions,
         default_expression=default_expression,
         motions=motions,
         default_motion=default_motion,
         history_turns=int(p.get("history_turns", 20)),
-        trivia_prompt=str(p.get("trivia_prompt", "")).strip(),
+        trivia_prompt=prompt("trivia_prompt"),
+        trivia_notes_prompt=prompt("trivia_notes_prompt"),
     )
 
 
@@ -116,6 +126,9 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         send_delay_ms=max(0, _int(env.get("SEND_DELAY_MS"), 2000)),
         read_delay_ms=max(0, _int(env.get("READ_DELAY_MS"), 1000)),
         trivia_gap_ms=max(0, _int(env.get("TRIVIA_GAP_MS"), 1500)),
+        notes_dir=_path(env.get("NOTES_DIR"), None) if (env.get("NOTES_DIR") or "").strip() else None,
+        notes_exclude=tuple(x.strip() for x in (env.get("NOTES_EXCLUDE") or "").split(",") if x.strip()),
+        notes_max_chars=max(500, _int(env.get("NOTES_MAX_CHARS"), 4000)),
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),
