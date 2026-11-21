@@ -860,3 +860,12 @@ def test_links_open_only_http(qapp, monkeypatch):
     chat.log.anchorClicked.emit(QUrl("file:///C:/Windows/System32/cmd.exe"))
     chat.log.anchorClicked.emit(QUrl("javascript:alert(1)"))
     assert opened == ["https://news.ycombinator.com/item?id=1"]
+
+
+def test_line_breaks_are_displayed(qapp):
+    chat = ChatWindow("テスト")
+    chat.append_mascot("1行目\n2行目\n\n3段落目<br>まだ続く\n\n| a | b |\n|---|---|\n| x<br>y | z |")
+    plain = chat.log.toPlainText()
+    assert "1行目\n2行目" in plain  # 1 回の改行がつながらない
+    assert "3段落目\nまだ続く" in plain  # <br> 以降が消えない
+    assert "x\ny" in plain and "<br>" not in plain

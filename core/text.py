@@ -21,12 +21,46 @@ _SPACES = re.compile(r"[ \t　]+")
 _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
 
 
+LINE_SEPARATOR = " "  # Qt の文書で「段落内の改行」を表す文字
+_BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_FENCE_LINE = re.compile(r"^\s*```")
+# これらで始まる行は Markdown の構造 (表・箇条書き・見出し・引用・区切り線) なので、改行を変えない
+_BLOCK_LINE = re.compile(r"^\s*(?:\||#{1,6}\s|[-*+]\s|\d+[.)]\s|>|(?:[-*_]\s*){3,}$)")
+
+
+def normalize_line_breaks(markdown: str) -> str:
+    """表示用に改行を正規化する。
+
+    - <br> (<br/>, <br /> も可) を段落内の改行 (U+2028) にする。表のセル内でも使える
+    - 普通の文が続く行の間の 1 回だけの改行も改行として表示する (Markdown では本来つながる)
+    - コードブロックの中は変えない (<br> だけは本物の改行にする)
+    """
+    lines = markdown.replace("\r\n", "\n").split("\n")
+    out: list[str] = []
+    in_code = False
+    for i, line in enumerate(lines):
+        if _FENCE_LINE.match(line):
+            in_code = not in_code
+            out.append(line + "\n")
+            continue
+        if in_code:
+            out.append(_BR.sub("\n", line) + "\n")
+            continue
+        line = _BR.sub(LINE_SEPARATOR, line)
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        plain = lambda s: s.strip() and not _BLOCK_LINE.match(s) and not _FENCE_LINE.match(s)
+        sep = LINE_SEPARATOR if plain(line) and plain(nxt) else "\n"
+        out.append(line + sep)
+    return "".join(out).rstrip("\n")
+
+
 def to_speech_text(markdown: str) -> str:
     """Markdown から読み上げに不要な記号・コード・URL を取り除く。
 
     行 (段落・箇条書き) は改行のまま残し、分割の手がかりにする。
     """
     t = markdown.replace("\r\n", "\n")
+    t = _BR.sub("\n", t).replace(LINE_SEPARATOR, "\n")
     t = _CODE_BLOCK.sub("\n", t)
     t = _INLINE_CODE.sub(r"\1", t)
     t = _IMAGE.sub(r"\1", t)

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QRect, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut, QTextDocument
+from core.text import normalize_line_breaks
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout, QWidget,
 )
@@ -20,9 +21,12 @@ _INLINE_HEADING_RE = re.compile(r"([。！？!?])[ \t]*(#{1,6}[ \t])")
 
 
 def markdown_to_html(text: str) -> str:
-    """Markdown を QTextBrowser で表示できる HTML 断片に変換する。"""
+    """Markdown を QTextBrowser で表示できる HTML 断片に変換する。
+
+    Qt の Markdown は <br> に対応しておらず以降の文章が消えるため、先に改行を正規化する。
+    """
     doc = QTextDocument()
-    doc.setMarkdown(_INLINE_HEADING_RE.sub(r"\1\n\n\2", text))
+    doc.setMarkdown(normalize_line_breaks(_INLINE_HEADING_RE.sub(r"\1\n\n\2", text)))
     m = _BODY_RE.search(doc.toHtml())
     return m.group(1) if m else html.escape(text)
 

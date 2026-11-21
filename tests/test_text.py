@@ -55,3 +55,22 @@ def test_split_long_sentence_at_comma():
 def test_split_empty():
     assert split_sentences("") == []
     assert split_sentences("\n\n") == []
+
+
+def test_normalize_line_breaks():
+    from core.text import LINE_SEPARATOR as LS, normalize_line_breaks
+
+    # 1 回だけの改行は段落内の改行にする / 空行はそのまま段落区切り
+    assert normalize_line_breaks("1行目\n2行目\n\n次の段落") == f"1行目{LS}2行目\n\n次の段落"
+    # 万一 <br> が来ても文章が消えないように変換する (表のセル内でも)
+    assert normalize_line_breaks("a<br>b<BR/>c<br />d") == f"a{LS}b{LS}c{LS}d"
+    assert normalize_line_breaks("| x<br>y | z |") == f"| x{LS}y | z |"
+    # 表・箇条書き・見出しの行の改行は変えない
+    md = "## 見出し\n本文\n- a\n- b\n| h |\n|---|\n| c |"
+    assert normalize_line_breaks(md) == md
+    # コードブロック内は変えない (<br> だけ本物の改行に)
+    assert normalize_line_breaks("```\nx = 1\ny = 2<br>z\n```") == "```\nx = 1\ny = 2\nz\n```"
+
+
+def test_speech_ignores_br():
+    assert split_sentences(to_speech_text("一行目です<br>二行目です")) == ["一行目です。", "二行目です。"]
