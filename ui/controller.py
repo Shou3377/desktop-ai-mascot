@@ -441,7 +441,7 @@ class MascotController(QObject):
         resp, note = item
         if self._notes is not None and note is None and not self._notes_missing_shown:
             self._notes_missing_shown = True
-            self._chat.show_status(f"ノートが見つからないため、一般の雑学を話します（{self._notes.root}）", error=True)
+            self._chat.show_status(f"ノートが見つからないため、一般の雑学を話します（{self._notes.describe()}）", error=True)
         self._trivia_next = (resp, note)
         self._pump_trivia()
 

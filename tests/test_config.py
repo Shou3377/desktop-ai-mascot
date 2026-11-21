@@ -63,11 +63,17 @@ def test_default_expression_added_if_missing(tmp_path):
 
 def test_notes_settings(tmp_path):
     cfg = load_config({"NOTES_DIR": str(tmp_path), "NOTES_EXCLUDE": "copilot, testslog ,", "NOTES_MAX_CHARS": "2000"})
-    assert cfg.notes_dir == tmp_path
+    assert cfg.notes_dirs == (tmp_path,)
     assert cfg.notes_exclude == ("copilot", "testslog")
     assert cfg.notes_max_chars == 2000
-    assert load_config({}).notes_dir is None
-    assert load_config({"NOTES_DIR": "  "}).notes_dir is None
+    assert load_config({}).notes_dirs == ()
+    assert load_config({"NOTES_DIR": "  "}).notes_dirs == ()
+
+
+def test_multiple_notes_dirs(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b b"
+    cfg = load_config({"NOTES_DIR": f'{a} ; "{b}";'})
+    assert cfg.notes_dirs == (a, b)
 
 
 def test_name_placeholder_in_prompts(tmp_path):

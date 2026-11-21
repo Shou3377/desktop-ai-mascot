@@ -31,7 +31,7 @@ class AppConfig:
     send_delay_ms: int
     read_delay_ms: int
     trivia_gap_ms: int
-    notes_dir: Path | None
+    notes_dirs: tuple[Path, ...]
     notes_exclude: tuple[str, ...]
     notes_max_chars: int
     voicevox_base_url: str
@@ -126,7 +126,11 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         send_delay_ms=max(0, _int(env.get("SEND_DELAY_MS"), 2000)),
         read_delay_ms=max(0, _int(env.get("READ_DELAY_MS"), 1000)),
         trivia_gap_ms=max(0, _int(env.get("TRIVIA_GAP_MS"), 1500)),
-        notes_dir=_path(env.get("NOTES_DIR"), None) if (env.get("NOTES_DIR") or "").strip() else None,
+        notes_dirs=tuple(
+            _path(d.strip().strip('"'), PROJECT_ROOT)
+            for d in (env.get("NOTES_DIR") or "").split(";")
+            if d.strip().strip('"')
+        ),
         notes_exclude=tuple(x.strip() for x in (env.get("NOTES_EXCLUDE") or "").split(",") if x.strip()),
         notes_max_chars=max(500, _int(env.get("NOTES_MAX_CHARS"), 4000)),
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),

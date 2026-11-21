@@ -76,3 +76,41 @@ def test_pick_skips_tiny_and_unreadable_notes(tmp_path):
 def test_no_notes(tmp_path):
     assert NoteLibrary(tmp_path / "missing").pick() is None
     assert NoteLibrary(tmp_path).pick() is None
+
+
+def test_multiple_roots_balance_and_ids(tmp_path):
+    big, small = tmp_path / "secnotes", tmp_path / "vault2"
+    for i in range(20):
+        write(big, f"n{i}.md", BODY)
+    write(small, "sub/only.md", BODY)
+    lib = NoteLibrary([big, small], rng=random.Random(3))
+    assert len(lib.list_notes()) == 21
+    picks = [lib.pick().path for _ in range(200)]
+    small_count = sum(p == "vault2/sub/only.md" for p in picks)
+    # ノート数ではなくフォルダ単位で均等に選ぶ (1/21 ではなく約 1/2)
+    assert 60 < small_count < 140
+    assert all(p.startswith(("secnotes/", "vault2/")) for p in picks)
+    assert lib.describe() == f"{big}; {small}"
+
+
+def test_multiple_roots_prefer_folder_with_fresh_notes(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    write(a, "x.md", BODY)
+    write(b, "y.md", BODY)
+    lib = NoteLibrary([a, b], rng=random.Random(0))
+    for _ in range(10):
+        assert lib.pick(avoid=["a/x.md"]).path == "b/y.md"
+
+
+def test_same_named_roots_get_distinct_ids(tmp_path):
+    a, b = tmp_path / "one" / "notes", tmp_path / "two" / "notes"
+    write(a, "x.md", BODY)
+    write(b, "x.md", BODY)
+    lib = NoteLibrary([a, b], rng=random.Random(0))
+    assert {lib.pick().path for _ in range(30)} == {"one-notes/x.md", "two-notes/x.md"}
+
+
+def test_single_root_keeps_plain_relative_ids(tmp_path):
+    write(tmp_path, "02-暗号/PKI.md", BODY)
+    assert NoteLibrary(tmp_path).pick().path == "02-暗号/PKI.md"
+    assert NoteLibrary([tmp_path]).pick().path == "02-暗号/PKI.md"

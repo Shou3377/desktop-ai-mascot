@@ -75,6 +75,7 @@ data/                    # SQLite DB (Git 管理対象外、初回起動時に�
 
 `.env` の `NOTES_DIR` にノートのフォルダ（Obsidian の vault など）を指定すると、**そのノートの内容を根拠に**雑学を話します。聞き流すだけで自分のノートの復習になります。
 
+- フォルダは `;` 区切りで複数指定できます（例：`NOTES_DIR=C:\Users\you\Documents\secnotes\notes;C:\Users\you\OneDrive\Documents\ComNotes`）。ノート数の多いフォルダばかりにならないよう、まずフォルダを均等に選び、その中からノートを選びます。チャットには「ノート: secnotes/02-暗号/PKI」のようにフォルダ名も表示します。
 - 雑学 1 つにつき、`.md` / `.txt` のノートを 1 つランダムに選びます。最近使ったノートは、ノート数の半分を一巡するまで選びません（再起動後も保持）。
 - 長いノートは毎回違う節を切り出し、最大 `NOTES_MAX_CHARS` 字（既定 4000）の抜粋を Gemini に渡します。frontmatter・mermaid 図・Obsidian のコメントやリンク記法は取り除きます。
 - `.` で始まるフォルダ（`.obsidian` など）は常に除外します。ほかに除外したいフォルダは `NOTES_EXCLUDE` にカンマ区切りで指定します。
@@ -257,7 +258,7 @@ $key = (Get-Content .env | Select-String '^GEMINI_API_KEY=').ToString().Split('=
 | `SEND_DELAY_MS` | `2000` | 送信してから自分のメッセージを表示するまでの演出時間（ミリ秒）。`0` で無効 |
 | `READ_DELAY_MS` | `1000` | 自分のメッセージ表示から「既読」が付くまでの時間（ミリ秒）。`0` で無効 |
 | `TRIVIA_GAP_MS` | `1500` | 雑学BGMモードで、1 つ話し終えてから次を話し始めるまでの間（ミリ秒） |
-| `NOTES_DIR` | （空） | 雑学の根拠にするノートのフォルダ。空なら AI の知識から雑学を作る |
+| `NOTES_DIR` | （空） | 雑学の根拠にするノートのフォルダ。`;` 区切りで複数指定可。空なら AI の知識から雑学を作る |
 | `NOTES_EXCLUDE` | （空） | ノートから除外するフォルダ名（カンマ区切り） |
 | `NOTES_MAX_CHARS` | `4000` | 1 回に Gemini へ送るノート抜粋の最大文字数 |
 | `VOICEVOX_BASE_URL` | `http://127.0.0.1:50021` | VOICEVOX Engine の URL |

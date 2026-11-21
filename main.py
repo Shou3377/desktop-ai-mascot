@@ -48,8 +48,8 @@ def main() -> int:
         read_delay_ms=config.read_delay_ms,
         trivia_gap_ms=config.trivia_gap_ms,
         notes=(
-            NoteLibrary(config.notes_dir, config.notes_exclude, max_chars=config.notes_max_chars)
-            if config.notes_dir else None
+            NoteLibrary(config.notes_dirs, config.notes_exclude, max_chars=config.notes_max_chars)
+            if config.notes_dirs else None
         ),
     )
     if config.voicevox_enabled:

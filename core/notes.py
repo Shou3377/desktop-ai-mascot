@@ -80,53 +80,91 @@ def make_excerpt(text: str, max_chars: int, rng: random.Random) -> str:
 
 
 class NoteLibrary:
+    """1 つ以上のノートフォルダからノートを選ぶ。
+
+    複数フォルダのときは、まずフォルダを均等に選んでからノートを選ぶ
+    (ノート数の多いフォルダばかりにならないように)。
+    ノートの識別子 (path) は、フォルダが 1 つなら相対パス、複数なら「フォルダ名/相対パス」。
+    """
+
     def __init__(
         self,
-        root: Path,
+        roots: Path | str | Sequence[Path | str],
         exclude: Iterable[str] = (),
         extensions: Sequence[str] = DEFAULT_EXTENSIONS,
         max_chars: int = 4000,
         rng: random.Random | None = None,
     ) -> None:
-        self.root = Path(root)
+        if isinstance(roots, (str, Path)):
+            roots = [roots]
+        self.roots = [Path(r) for r in roots]
+        self._prefixes = self._make_prefixes(self.roots)
         self._exclude = {e.strip().lower() for e in exclude if e.strip()}
         self._extensions = tuple(e.lower() for e in extensions)
         self._max_chars = max(500, max_chars)
         self._rng = rng or random.Random()
 
-    def list_notes(self) -> list[Path]:
-        """対象ノートの一覧 (毎回走査するので、ノートの追加・削除がすぐ反映される)。"""
-        if not self.root.is_dir():
+    @property
+    def root(self) -> Path:
+        return self.roots[0]
+
+    def describe(self) -> str:
+        return "; ".join(str(r) for r in self.roots)
+
+    @staticmethod
+    def _make_prefixes(roots: list[Path]) -> list[str]:
+        if len(roots) == 1:
+            return [""]
+        names = [r.name or str(r) for r in roots]
+        prefixes = []
+        for i, name in enumerate(names):
+            # 同名フォルダ (例: 別の場所の notes) は親フォルダ名で区別する
+            if names.count(name) > 1:
+                name = f"{roots[i].parent.name}-{name}"
+            prefixes.append(name + "/")
+        return prefixes
+
+    def _scan(self, root: Path) -> list[Path]:
+        if not root.is_dir():
             return []
         notes = []
-        for path in self.root.rglob("*"):
-            rel = path.relative_to(self.root)
+        for path in root.rglob("*"):
+            rel = path.relative_to(root)
             if any(part.startswith(".") or part.lower() in self._exclude for part in rel.parts[:-1]):
                 continue
             if path.is_file() and path.suffix.lower() in self._extensions and not path.name.startswith("."):
                 notes.append(path)
         return sorted(notes)
 
+    def list_notes(self) -> list[Path]:
+        """全フォルダの対象ノート (毎回走査するので、ノートの追加・削除がすぐ反映される)。"""
+        return [p for root in self.roots for p in self._scan(root)]
+
     def pick(self, avoid: Iterable[str] = ()) -> NoteExcerpt | None:
-        """ノートを 1 つランダムに選んで抜粋を返す。avoid の相対パスはなるべく避ける。
+        """ノートを 1 つランダムに選んで抜粋を返す。avoid の識別子はなるべく避ける。
 
         使えるノートが無ければ None。
         """
-        notes = self.list_notes()
         avoid_set = set(avoid)
-        fresh = [p for p in notes if self._rel(p) not in avoid_set]
-        candidates = fresh or notes
-        self._rng.shuffle(candidates)
-        for path in candidates[:20]:
-            excerpt = self._load(path)
-            if excerpt is not None:
-                return excerpt
+        groups = [(i, self._scan(root)) for i, root in enumerate(self.roots)]
+        groups = [(i, notes) for i, notes in groups if notes]
+        self._rng.shuffle(groups)
+        # 避けたいノート以外が残っているフォルダを優先する
+        groups.sort(key=lambda g: all(self._id(g[0], p) in avoid_set for p in g[1]))
+        for i, notes in groups:
+            fresh = [p for p in notes if self._id(i, p) not in avoid_set]
+            candidates = fresh or notes
+            self._rng.shuffle(candidates)
+            for path in candidates[:20]:
+                excerpt = self._load(i, path)
+                if excerpt is not None:
+                    return excerpt
         return None
 
-    def _rel(self, path: Path) -> str:
-        return path.relative_to(self.root).as_posix()
+    def _id(self, index: int, path: Path) -> str:
+        return self._prefixes[index] + path.relative_to(self.roots[index]).as_posix()
 
-    def _load(self, path: Path) -> NoteExcerpt | None:
+    def _load(self, index: int, path: Path) -> NoteExcerpt | None:
         try:
             raw = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -134,4 +172,4 @@ class NoteLibrary:
         text = clean_note(raw)
         if len(text) < MIN_NOTE_CHARS:
             return None
-        return NoteExcerpt(self._rel(path), path.stem, make_excerpt(text, self._max_chars, self._rng))
+        return NoteExcerpt(self._id(index, path), path.stem, make_excerpt(text, self._max_chars, self._rng))
