@@ -1,0 +1,58 @@
+from pathlib import Path
+
+import pytest
+
+from core.config import ConfigError, load_config, load_persona
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_bundled_persona_loads():
+    p = load_persona(ROOT / "config" / "persona.toml")
+    assert p.default_expression in p.expressions
+    assert "talking" not in p.expressions
+    assert p.system_prompt
+
+
+def test_load_config_from_env(tmp_path):
+    cfg = load_config({
+        "GEMINI_API_KEY": " key ",
+        "GEMINI_MODEL": "some-model",
+        "VOICEVOX_BASE_URL": "http://localhost:1234/",
+        "VOICEVOX_SPEAKER_ID": "3",
+        "VOICEVOX_ENABLED": "0",
+        "DATABASE_PATH": str(tmp_path / "x.db"),
+    })
+    assert cfg.gemini_api_key == "key"
+    assert cfg.gemini_model == "some-model"
+    assert cfg.voicevox_base_url == "http://localhost:1234"
+    assert cfg.voicevox_speaker_id == 3
+    assert cfg.voicevox_enabled is False
+    assert cfg.database_path == tmp_path / "x.db"
+
+
+def test_defaults_and_bad_numbers():
+    cfg = load_config({"VOICEVOX_SPEAKER_ID": "abc", "GEMINI_TIMEOUT": "x"})
+    assert cfg.gemini_api_key == "" and cfg.gemini_model == ""
+    assert cfg.voicevox_speaker_id == 1
+    assert cfg.gemini_timeout == 30.0
+    assert cfg.voicevox_enabled is True
+
+
+def test_missing_persona_file(tmp_path):
+    with pytest.raises(ConfigError):
+        load_config({"PERSONA_FILE": str(tmp_path / "none.toml")})
+
+
+def test_broken_persona_file(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text("[persona\nname=", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_persona(f)
+
+
+def test_default_expression_added_if_missing(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text('[persona]\nexpressions=["happy"]\ndefault_expression="normal"\n', encoding="utf-8")
+    p = load_persona(f)
+    assert p.expressions[0] == "normal"

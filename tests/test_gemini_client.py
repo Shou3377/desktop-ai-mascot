@@ -1,0 +1,133 @@
+import json
+
+import pytest
+import requests
+
+from core.gemini_client import (
+    ChatTurn, GeminiAPIError, GeminiClient, GeminiConfigError, GeminiNetworkError,
+    GeminiRateLimitError, GeminiTimeoutError,
+)
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=None, headers=None, raw=None):
+        self.status_code = status
+        self._body = body
+        self._raw = raw
+        self.headers = headers or {}
+
+    def json(self):
+        if self._raw is not None:
+            return json.loads(self._raw)
+        return self._body
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def post(self, url, **kw):
+        self.calls.append((url, kw))
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def ok(text):
+    return FakeResponse(body={"candidates": [{"content": {"parts": [{"text": text}]}}]})
+
+
+def make(persona, responses, **kw):
+    session = FakeSession(responses)
+    sleeps = []
+    client = GeminiClient("KEY", "test-model", persona, session=session, sleep=sleeps.append, **kw)
+    return client, session, sleeps
+
+
+def test_success_and_payload(persona):
+    client, session, _ = make(persona, [ok('{"message": "こんにちは", "expression": "happy"}')])
+    r = client.generate([ChatTurn("user", "前"), ChatTurn("model", "後")], "やあ")
+    assert r.message == "こんにちは" and r.expression == "happy"
+
+    url, kw = session.calls[0]
+    assert url.endswith("/models/test-model:generateContent")
+    assert kw["headers"]["x-goog-api-key"] == "KEY"
+    assert "KEY" not in url  # キーを URL に含めない
+    body = kw["json"]
+    assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
+    assert body["contents"][-1]["parts"][0]["text"] == "やあ"
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    schema = body["generationConfig"]["responseSchema"]
+    assert schema["properties"]["expression"]["enum"] == list(persona.expressions)
+    assert persona.system_prompt in body["systemInstruction"]["parts"][0]["text"]
+
+
+def test_invalid_json_from_model_recovers(persona):
+    client, _, _ = make(persona, [ok("JSON じゃない返事")])
+    r = client.generate([], "hi")
+    assert r.message == "JSON じゃない返事" and r.expression == "normal"
+
+
+def test_missing_api_key(persona):
+    c = GeminiClient("", "m", persona, session=FakeSession([]))
+    with pytest.raises(GeminiConfigError, match="GEMINI_API_KEY"):
+        c.generate([], "hi")
+
+
+def test_missing_model(persona):
+    c = GeminiClient("k", "", persona, session=FakeSession([]))
+    with pytest.raises(GeminiConfigError, match="GEMINI_MODEL"):
+        c.generate([], "hi")
+
+
+def test_rate_limit_retries_then_succeeds(persona):
+    client, session, sleeps = make(persona, [
+        FakeResponse(429, headers={"Retry-After": "3"}),
+        ok('{"message": "ok", "expression": "normal"}'),
+    ])
+    assert client.generate([], "hi").message == "ok"
+    assert sleeps == [3.0]
+
+
+def test_rate_limit_exhausted(persona):
+    client, session, sleeps = make(persona, [FakeResponse(429)] * 3, max_retries=2)
+    with pytest.raises(GeminiRateLimitError):
+        client.generate([], "hi")
+    assert len(session.calls) == 3 and sleeps == [2.0, 4.0]
+
+
+def test_timeout(persona):
+    client, _, _ = make(persona, [requests.Timeout()])
+    with pytest.raises(GeminiTimeoutError):
+        client.generate([], "hi")
+
+
+def test_network_error(persona):
+    client, _, _ = make(persona, [requests.ConnectionError()])
+    with pytest.raises(GeminiNetworkError):
+        client.generate([], "hi")
+
+
+@pytest.mark.parametrize("status,exc", [(401, GeminiConfigError), (403, GeminiConfigError),
+                                        (404, GeminiConfigError), (500, GeminiAPIError)])
+def test_http_errors(persona, status, exc):
+    client, _, _ = make(persona, [FakeResponse(status, body={})], max_retries=0)
+    with pytest.raises(exc):
+        client.generate([], "hi")
+
+
+def test_blocked_response(persona):
+    client, _, _ = make(persona, [FakeResponse(body={"promptFeedback": {"blockReason": "SAFETY"}})])
+    with pytest.raises(GeminiAPIError, match="SAFETY"):
+        client.generate([], "hi")
+
+
+def test_empty_and_broken_body(persona):
+    client, _, _ = make(persona, [FakeResponse(body={"candidates": [{"content": {"parts": []}}]})])
+    with pytest.raises(GeminiAPIError):
+        client.generate([], "hi")
+    client, _, _ = make(persona, [FakeResponse(raw="<html>")])
+    with pytest.raises(GeminiAPIError):
+        client.generate([], "hi")

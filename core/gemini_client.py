@@ -1,0 +1,154 @@
+"""Gemini API (REST) クライアント。Qt には依存しない。"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+import requests
+
+from core.config import Persona
+from core.response import MascotResponse, parse_response, response_schema
+
+API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+
+class GeminiError(Exception):
+    """ユーザーに表示できる日本語メッセージを持つ例外。"""
+
+
+class GeminiConfigError(GeminiError):
+    pass
+
+
+class GeminiRateLimitError(GeminiError):
+    pass
+
+
+class GeminiTimeoutError(GeminiError):
+    pass
+
+
+class GeminiNetworkError(GeminiError):
+    pass
+
+
+class GeminiAPIError(GeminiError):
+    pass
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    role: str  # "user" または "model"
+    text: str
+
+
+class GeminiClient:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        persona: Persona,
+        timeout: float = 30.0,
+        session: requests.Session | None = None,
+        max_retries: int = 2,
+        sleep: Callable[[float], None] = time.sleep,
+        api_base: str = API_BASE,
+    ) -> None:
+        self._api_key = api_key
+        self._model = model
+        self._persona = persona
+        self._timeout = timeout
+        self._session = session or requests.Session()
+        self._max_retries = max_retries
+        self._sleep = sleep
+        self._api_base = api_base.rstrip("/")
+
+    def build_payload(self, history: Sequence[ChatTurn], user_text: str) -> dict:
+        p = self._persona
+        contents = [
+            {"role": t.role, "parts": [{"text": t.text}]}
+            for t in history
+            if t.role in ("user", "model") and t.text
+        ]
+        contents.append({"role": "user", "parts": [{"text": user_text}]})
+        instruction = (
+            f"{p.system_prompt}\n\n"
+            "必ず JSON オブジェクトで返答してください。"
+            f"expression は {list(p.expressions)} のいずれか、"
+            f"motion は {list(p.motions)} のいずれかです。"
+        )
+        return {
+            "systemInstruction": {"parts": [{"text": instruction}]},
+            "contents": contents,
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseSchema": response_schema(p.expressions, p.motions),
+            },
+        }
+
+    def generate(self, history: Sequence[ChatTurn], user_text: str) -> MascotResponse:
+        if not self._api_key:
+            raise GeminiConfigError("GEMINI_API_KEY が設定されていません。.env を確認してください。")
+        if not self._model:
+            raise GeminiConfigError("GEMINI_MODEL が設定されていません。.env を確認してください。")
+
+        url = f"{self._api_base}/models/{self._model}:generateContent"
+        payload = self.build_payload(history, user_text)
+        headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json"}
+
+        attempt = 0
+        while True:
+            try:
+                resp = self._session.post(url, json=payload, headers=headers, timeout=self._timeout)
+            except requests.Timeout as e:
+                raise GeminiTimeoutError("Gemini の応答がタイムアウトしました。") from e
+            except requests.RequestException as e:
+                raise GeminiNetworkError("Gemini に接続できませんでした。ネットワークを確認してください。") from e
+
+            if resp.status_code in (429, 503) and attempt < self._max_retries:
+                attempt += 1
+                self._sleep(_retry_delay(resp, attempt))
+                continue
+            break
+
+        if resp.status_code == 429:
+            raise GeminiRateLimitError("Gemini のレート制限に達しました。しばらく待ってから話しかけてください。")
+        if resp.status_code in (401, 403):
+            raise GeminiConfigError("Gemini API キーが無効か、権限がありません。")
+        if resp.status_code == 404:
+            raise GeminiConfigError(f"モデル '{self._model}' が見つかりません。GEMINI_MODEL を確認してください。")
+        if resp.status_code >= 400:
+            raise GeminiAPIError(f"Gemini API エラー (HTTP {resp.status_code})")
+
+        return self._parse(resp)
+
+    def _parse(self, resp: requests.Response) -> MascotResponse:
+        p = self._persona
+        try:
+            data = resp.json()
+        except ValueError as e:
+            raise GeminiAPIError("Gemini の応答を解釈できませんでした。") from e
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            reason = (data.get("promptFeedback") or {}).get("blockReason")
+            if reason:
+                raise GeminiAPIError(f"応答がブロックされました ({reason})。")
+            raise GeminiAPIError("Gemini から応答がありませんでした。")
+
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = "".join(part.get("text", "") for part in parts if isinstance(part, dict))
+        if not text.strip():
+            raise GeminiAPIError("Gemini の応答が空でした。")
+        return parse_response(text, p.expressions, p.default_expression, p.motions)
+
+
+def _retry_delay(resp: requests.Response, attempt: int) -> float:
+    header = resp.headers.get("Retry-After") if resp.headers else None
+    if header:
+        try:
+            return min(float(header), 30.0)
+        except ValueError:
+            pass
+    return min(2.0 ** attempt, 30.0)

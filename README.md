@@ -5,7 +5,60 @@ Gemini API と VOICEVOX を組み合わせた、Windows 11 向けのデスクト
 まずは**透過 PNG の立ち絵**で動く最小構成を開発し、将来的に **Live2D 表示**へ切り替えられるように設計します。会話に加えて、Google Calendar / Gmail との連携や、予定に応じた自発的な通知も段階的に追加します。
 
 > [!NOTE]
-> このリポジトリは開発初期段階を想定しています。以下のディレクトリ構成やコマンドは**実装予定の設計案**であり、機能がすでに動作することを保証するものではありません。
+> **実装状況**: Phase 1〜4（PNG マスコット、Gemini 会話、VOICEVOX 読み上げ、SQLite 保存）を実装済みです。
+> Phase 5 以降（Google 連携、定期通知、Live2D）は**未実装**です。下記「ディレクトリ構成（案）」のうち未実装のファイルは「実装済みの構成」を参照してください。
+
+## 実装済みの構成
+
+```text
+main.py                  # エントリポイント (依存オブジェクトの組み立て)
+config/persona.toml      # 人格・口調・表情/モーションの許可値 (プロンプトはここで一元管理)
+core/
+  config.py              # .env と persona.toml の読み込み
+  response.py            # AI 応答 {message, expression, motion} の検証とフォールバック
+  gemini_client.py       # Gemini REST API (構造化出力・429 再試行・エラー分類)
+  voicevox.py            # VOICEVOX Engine クライアント (audio_query → synthesis)
+  speech.py              # 読み上げキュー (ワーカースレッド 1 本で合成→再生、多重再生防止)
+  memory.py              # SQLite (会話履歴・ユーザー設定)
+avatar/
+  base.py                # Avatar 抽象インターフェース
+  png_avatar.py          # 透過 PNG 表示・表情切替・口パク (素材が無ければ仮画像を描画)
+ui/
+  mascot_window.py       # 透過・枠なしウィンドウ、ドラッグ移動、右クリックメニュー
+  chat_window.py         # チャット入力 UI
+  controller.py          # 会話/音声/履歴/アバターの連携 (ワーカー → signal → UI スレッド)
+tests/                   # pytest (API はすべてモック、Qt は offscreen)
+assets/png/              # 表情画像を置く場所 (未配置なら仮画像)
+data/                    # SQLite DB (Git 管理対象外、初回起動時に自動作成)
+```
+
+## 使い方
+
+| 操作 | 動作 |
+| --- | --- |
+| マスコットを左ドラッグ | 移動（位置は次回起動時に復元） |
+| マスコットをダブルクリック | チャットウィンドウの表示/非表示 |
+| マスコットを右クリック | メニュー：チャット表示、最前面に固定 ON/OFF、会話履歴を削除（確認あり）、**終了** |
+| チャットで Enter / 送信 | Gemini に送信。返答に合わせて表情が変わり、VOICEVOX で読み上げ（発話中は口パク） |
+
+チャットウィンドウを閉じてもアプリは終了しません。終了は右クリックメニューの「終了」から行います。
+
+### エラー時の動作
+
+- API キー / モデル名未設定、キー無効、モデル名誤り、通信断、タイムアウト、レート制限 (429) はチャット欄に赤字で表示されます。429 / 503 は最大 2 回まで自動再試行します。
+- モデルの返答が JSON として不正な場合は、全文をメッセージとして扱い、表情はデフォルトにします。未知の表情・モーションもデフォルトに戻します。
+- VOICEVOX Engine が起動していない場合は一度だけ通知し、テキストのみで会話を続けます。
+
+### PNG 素材
+
+`assets/png/` に `<表情名>.png`（背景透過）を置くと使われます。表情名は `config/persona.toml` の `expressions`（既定: `normal`, `happy`, `sad`, `surprised`, `angry`）と、口パク用の `talking.png` です。無い表情は仮の顔画像で表示されます。表情を増やす場合は `expressions` に名前を追加し、同名の PNG を置いてください。
+
+### テスト
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest
+```
 
 ## 目標
 
@@ -83,7 +136,7 @@ desktop-mascot/
 └── tests/
 ```
 
-## 開発環境の準備（実装後に利用）
+## 開発環境の準備
 
 ### 1. Python 仮想環境
 
@@ -95,7 +148,7 @@ py -3 -m venv .venv
 python -m pip install --upgrade pip
 ```
 
-依存関係を `requirements.txt` に定義した後、次を実行します。
+依存関係をインストールします（`PySide6`, `requests`, `python-dotenv`。音声再生は標準ライブラリ `winsound` を使用）。
 
 ```powershell
 pip install -r requirements.txt
@@ -107,13 +160,20 @@ pip install -r requirements.txt
 2. `.env.example` を参考にローカルの `.env` を作成します。
 3. `GEMINI_API_KEY` を設定します。**API キーを Git にコミットしないでください。**
 
-`.env.example` の想定内容：
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+主な設定項目（詳細は `.env.example`）：
 
 ```dotenv
 GEMINI_API_KEY=
 GEMINI_MODEL=
+GEMINI_TIMEOUT=30
 VOICEVOX_BASE_URL=http://127.0.0.1:50021
 VOICEVOX_SPEAKER_ID=1
+VOICEVOX_ENABLED=1
 ```
 
 `GEMINI_MODEL` には利用できるモデル名を指定します。無料枠、利用制限、モデル提供状況は変更されるため、開発時に公式情報を確認してください。
@@ -126,21 +186,24 @@ VOICEVOX_SPEAKER_ID=1
 
 VOICEVOX と各音声ライブラリの利用規約・クレジット表記条件を確認してください。
 
-### 4. アプリの起動（実装後）
+VOICEVOX を使わない場合は `VOICEVOX_ENABLED=0` にしてください。
+
+### 4. アプリの起動
 
 ```powershell
 python main.py
 ```
 
-> [!IMPORTANT]
-> 現時点では設計資料です。`main.py`、`requirements.txt`、`.env.example` などは、実装フェーズで追加します。
+API キー未設定でも起動し、マスコット表示・ドラッグ・メニューの動作確認ができます（送信時にエラーが表示されます）。
+
+キャラクターの名前・口調は `config/persona.toml` で変更できます。
 
 ## 開発ロードマップ
 
-- [ ] **Phase 1 — PNG マスコット**：透過ウィンドウ、ドラッグ移動、表示の切替、チャット UI
-- [ ] **Phase 2 — 会話**：Gemini API、キャラ設定、エラー処理、会話履歴
-- [ ] **Phase 3 — 音声**：VOICEVOX、再生キュー、発話中の表情・口パク
-- [ ] **Phase 4 — 記憶**：SQLite、履歴保存、設定管理、履歴の削除
+- [x] **Phase 1 — PNG マスコット**：透過ウィンドウ、ドラッグ移動、表示の切替、チャット UI
+- [x] **Phase 2 — 会話**：Gemini API、キャラ設定、エラー処理、会話履歴
+- [x] **Phase 3 — 音声**：VOICEVOX、再生キュー、発話中の表情・口パク
+- [x] **Phase 4 — 記憶**：SQLite、履歴保存、設定管理、履歴の削除
 - [ ] **Phase 5 — Google 連携**：OAuth 2.0、Calendar 読取、Gmail 読取・要約
 - [ ] **Phase 6 — 秘書機能**：定期チェック、通知、明示的な確認を伴う予定作成
 - [ ] **Phase 7 — Live2D**：アバター実装差し替え、表情・モーション制御

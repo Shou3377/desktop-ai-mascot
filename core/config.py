@@ -1,0 +1,117 @@
+"""アプリ設定の読み込み (.env と人格設定ファイル)。"""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class Persona:
+    name: str
+    system_prompt: str
+    expressions: tuple[str, ...]
+    default_expression: str = "normal"
+    motions: tuple[str, ...] = ("idle",)
+    default_motion: str = "idle"
+    history_turns: int = 20
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    gemini_api_key: str
+    gemini_model: str
+    gemini_timeout: float
+    voicevox_base_url: str
+    voicevox_speaker_id: int
+    voicevox_enabled: bool
+    database_path: Path
+    assets_dir: Path
+    persona: Persona = field(repr=False)
+
+
+class ConfigError(Exception):
+    """設定ファイルの内容が不正。"""
+
+
+def load_persona(path: Path) -> Persona:
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError as e:
+        raise ConfigError(f"人格設定ファイルが見つかりません: {path}") from e
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"人格設定ファイルの形式が不正です: {e}") from e
+
+    p = data.get("persona", {})
+    expressions = tuple(p.get("expressions") or ("normal",))
+    default_expression = p.get("default_expression", "normal")
+    if default_expression not in expressions:
+        expressions = (default_expression, *expressions)
+    motions = tuple(p.get("motions") or ("idle",))
+    default_motion = p.get("default_motion", "idle")
+    if default_motion not in motions:
+        motions = (default_motion, *motions)
+    return Persona(
+        name=str(p.get("name", "マスコット")),
+        system_prompt=str(p.get("system_prompt", "")).strip(),
+        expressions=expressions,
+        default_expression=default_expression,
+        motions=motions,
+        default_motion=default_motion,
+        history_turns=int(p.get("history_turns", 20)),
+    )
+
+
+def _bool(value: str | None, default: bool) -> bool:
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _int(value: str | None, default: int) -> int:
+    try:
+        return int(value) if value not in (None, "") else default
+    except ValueError:
+        return default
+
+
+def _float(value: str | None, default: float) -> float:
+    try:
+        return float(value) if value not in (None, "") else default
+    except ValueError:
+        return default
+
+
+def _path(value: str | None, default: Path) -> Path:
+    if not value:
+        return default
+    p = Path(value)
+    return p if p.is_absolute() else PROJECT_ROOT / p
+
+
+def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = True) -> AppConfig:
+    """環境変数 (と .env) から設定を作る。env を渡すとテスト用にそれを使う。"""
+    if env is None:
+        if load_dotenv_file:
+            from dotenv import load_dotenv
+
+            load_dotenv(PROJECT_ROOT / ".env")
+        env = os.environ
+
+    persona_path = _path(env.get("PERSONA_FILE"), PROJECT_ROOT / "config" / "persona.toml")
+    return AppConfig(
+        gemini_api_key=(env.get("GEMINI_API_KEY") or "").strip(),
+        gemini_model=(env.get("GEMINI_MODEL") or "").strip(),
+        gemini_timeout=_float(env.get("GEMINI_TIMEOUT"), 30.0),
+        voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
+        voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
+        voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),
+        database_path=_path(env.get("DATABASE_PATH"), PROJECT_ROOT / "data" / "mascot.db"),
+        assets_dir=_path(env.get("ASSETS_DIR"), PROJECT_ROOT / "assets" / "png"),
+        persona=load_persona(persona_path),
+    )
