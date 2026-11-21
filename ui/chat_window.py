@@ -10,6 +10,9 @@ from PySide6.QtWidgets import (
 )
 
 
+USER_LABEL = "あなた"
+
+
 class ChatWindow(QWidget):
     message_submitted = Signal(str)
 
@@ -40,6 +43,8 @@ class ChatWindow(QWidget):
         self.input.returnPressed.connect(self._submit)
         self.send_button.clicked.connect(self._submit)
         self._busy = False
+        # ログの各発言: [表示名, 本文, 色, 既読マークを表示するか]
+        self._entries: list[list] = []
 
     def _submit(self) -> None:
         if self._busy:
@@ -47,23 +52,37 @@ class ChatWindow(QWidget):
         text = self.input.text().strip()
         if not text:
             return
-        self.input.clear()
         self.message_submitted.emit(text)
 
     # --- 表示 ---
     def append_user(self, text: str) -> None:
-        self._append("あなた", text, "#2a6ebb")
+        self._entries.append([USER_LABEL, text, "#2a6ebb", False])
+        self._render()
 
     def append_mascot(self, text: str) -> None:
-        self._append(self._mascot_name, text, "#2e8b57")
+        self._entries.append([self._mascot_name, text, "#2e8b57", False])
+        self._render()
 
-    def _append(self, who: str, text: str, color: str) -> None:
-        body = html.escape(text).replace("\n", "<br>")
-        self.log.append(f'<p><b style="color:{color}">{html.escape(who)}</b><br>{body}</p>')
+    def mark_last_user_read(self) -> None:
+        """直近の自分の発言に「既読」を付ける。"""
+        for entry in reversed(self._entries):
+            if entry[0] == USER_LABEL:
+                entry[3] = True
+                break
+        self._render()
+
+    def _render(self) -> None:
+        parts = []
+        for who, text, color, read in self._entries:
+            body = html.escape(text).replace("\n", "<br>")
+            mark = ' <span style="color:#999999; font-size:small;">既読</span>' if read else ""
+            parts.append(f'<p><b style="color:{color}">{html.escape(who)}</b><br>{body}{mark}</p>')
+        self.log.setHtml("".join(parts))
         sb = self.log.verticalScrollBar()
         sb.setValue(sb.maximum())
 
     def clear_log(self) -> None:
+        self._entries.clear()
         self.log.clear()
 
     def show_status(self, text: str, error: bool = False) -> None:
@@ -73,8 +92,17 @@ class ChatWindow(QWidget):
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.send_button.setEnabled(not busy)
-        if busy:
-            self.show_status(f"{self._mascot_name} が考え中…")
+
+    def begin_sending(self) -> None:
+        """送信演出: 入力欄の文字を残したまま編集不可にする。"""
+        self.input.setReadOnly(True)
+        self.input.setStyleSheet("color: #999999;")
+        self.show_status("送信中…")
+
+    def finish_sending(self) -> None:
+        self.input.clear()
+        self.input.setReadOnly(False)
+        self.input.setStyleSheet("")
 
     @property
     def busy(self) -> bool:

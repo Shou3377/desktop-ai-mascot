@@ -26,6 +26,8 @@ class AppConfig:
     gemini_api_key: str
     gemini_model: str
     gemini_timeout: float
+    send_delay_ms: int
+    read_delay_ms: int
     voicevox_base_url: str
     voicevox_speaker_id: int
     voicevox_enabled: bool
@@ -108,6 +110,8 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         gemini_api_key=(env.get("GEMINI_API_KEY") or "").strip(),
         gemini_model=(env.get("GEMINI_MODEL") or "").strip(),
         gemini_timeout=_float(env.get("GEMINI_TIMEOUT"), 30.0),
+        send_delay_ms=max(0, _int(env.get("SEND_DELAY_MS"), 2000)),
+        read_delay_ms=max(0, _int(env.get("READ_DELAY_MS"), 1000)),
         voicevox_base_url=(env.get("VOICEVOX_BASE_URL") or "http://127.0.0.1:50021").rstrip("/"),
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),

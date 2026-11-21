@@ -37,6 +37,9 @@ def test_defaults_and_bad_numbers():
     assert cfg.voicevox_speaker_id == 1
     assert cfg.gemini_timeout == 30.0
     assert cfg.voicevox_enabled is True
+    assert cfg.send_delay_ms == 2000
+    assert cfg.read_delay_ms == 1000
+    assert load_config({"SEND_DELAY_MS": "-5"}).send_delay_ms == 0
 
 
 def test_missing_persona_file(tmp_path):

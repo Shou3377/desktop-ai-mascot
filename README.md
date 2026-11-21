@@ -7,6 +7,8 @@ Gemini API と VOICEVOX を組み合わせた、Windows 11 向けのデスクト
 > [!NOTE]
 > **実装状況**: Phase 1〜4（PNG マスコット、Gemini 会話、VOICEVOX 読み上げ、SQLite 保存）を実装済みです。
 > Phase 5 以降（Google 連携、定期通知、Live2D）は**未実装**です。下記「ディレクトリ構成（案）」のうち未実装のファイルは「実装済みの構成」を参照してください。
+>
+> **はじめて使う方は「[セットアップ手順](#セットアップ手順)」から進めてください。**
 
 ## 実装済みの構成
 
@@ -27,6 +29,8 @@ ui/
   mascot_window.py       # 透過・枠なしウィンドウ、ドラッグ移動、右クリックメニュー
   chat_window.py         # チャット入力 UI
   controller.py          # 会話/音声/履歴/アバターの連携 (ワーカー → signal → UI スレッド)
+tools/list_speakers.py   # VOICEVOX の話者 ID 一覧を docs/voicevox_speakers.md に書き出す
+docs/voicevox_speakers.md # 話者 ID 一覧 (自動生成)
 tests/                   # pytest (API はすべてモック、Qt は offscreen)
 assets/png/              # 表情画像を置く場所 (未配置なら仮画像)
 data/                    # SQLite DB (Git 管理対象外、初回起動時に自動作成)
@@ -41,6 +45,10 @@ data/                    # SQLite DB (Git 管理対象外、初回起動時に�
 | マスコットを右クリック | メニュー：チャット表示、最前面に固定 ON/OFF、会話履歴を削除（確認あり）、**終了** |
 | チャットで Enter / 送信 | Gemini に送信。返答に合わせて表情が変わり、VOICEVOX で読み上げ（発話中は口パク） |
 
+送信すると「送信中…」（約 2 秒）→ 自分のメッセージを表示 → 約 1 秒後に「既読」→ 返事、の順に進みます。AI への問い合わせは送信した瞬間に始まっているため、この演出の間に AI が返事を考えます（早く届いた返事は既読の後まで表示を待ちます）。時間は `.env` の `SEND_DELAY_MS` / `READ_DELAY_MS` で変更できます。
+
+返事のセリフは、VOICEVOX の**声が出始めた瞬間**に表示されます（表情の切り替え・口パクも同時）。音声合成に失敗した場合はその時点でテキストだけ表示し、`VOICEVOX_ENABLED=0` のときはすぐに表示します。
+
 チャットウィンドウを閉じてもアプリは終了しません。終了は右クリックメニューの「終了」から行います。
 
 ### エラー時の動作
@@ -52,13 +60,6 @@ data/                    # SQLite DB (Git 管理対象外、初回起動時に�
 ### PNG 素材
 
 `assets/png/` に `<表情名>.png`（背景透過）を置くと使われます。表情名は `config/persona.toml` の `expressions`（既定: `normal`, `happy`, `sad`, `surprised`, `angry`）と、口パク用の `talking.png` です。無い表情は仮の顔画像で表示されます。表情を増やす場合は `expressions` に名前を追加し、同名の PNG を置いてください。
-
-### テスト
-
-```powershell
-pip install -r requirements-dev.txt
-python -m pytest
-```
 
 ## 目標
 
@@ -136,67 +137,157 @@ desktop-mascot/
 └── tests/
 ```
 
-## 開発環境の準備
+## セットアップ手順
 
-### 1. Python 仮想環境
+Windows 11 + PowerShell を前提にした手順です。所要時間の目安は 15〜30 分です。
 
-Windows PowerShell の例：
+### 0. 前提
+
+| 必要なもの | 確認方法 / 入手先 |
+| --- | --- |
+| Python 3.11 以上 | `py -0p` で一覧表示。無ければ [python.org](https://www.python.org/downloads/windows/) からインストール |
+| Google アカウント | Gemini API キーの発行に使用 |
+| VOICEVOX（任意） | 音声読み上げを使う場合のみ。[公式サイト](https://voicevox.hiroshiba.jp/) |
+
+### 1. プロジェクトフォルダへ移動
+
+```powershell
+cd C:\path\to\DesctopAI
+```
+
+### 2. 仮想環境の作成と依存パッケージのインストール
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-```
-
-依存関係をインストールします（`PySide6`, `requests`, `python-dotenv`。音声再生は標準ライブラリ `winsound` を使用）。
-
-```powershell
 pip install -r requirements.txt
 ```
 
-### 2. Gemini API キー
+インストールされるのは `PySide6`（UI）、`requests`（API 通信）、`python-dotenv`（`.env` 読み込み）です。音声再生には標準ライブラリの `winsound` を使います。
 
-1. [Google AI Studio](https://aistudio.google.com/) から API キーを取得します。
-2. `.env.example` を参考にローカルの `.env` を作成します。
-3. `GEMINI_API_KEY` を設定します。**API キーを Git にコミットしないでください。**
+> [!TIP]
+> `Activate.ps1` 実行時に「スクリプトの実行が無効」というエラーが出た場合は、次を一度実行してから再試行してください。
+>
+> ```powershell
+> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+> ```
+>
+> 有効化せずに `.\.venv\Scripts\python main.py` のように直接実行しても動きます。
+
+### 3. Gemini API キーを取得する
+
+1. [Google AI Studio](https://aistudio.google.com/) に Google アカウントでログインします。
+2. 「Get API key」→「Create API key」で API キーを作成し、コピーします。
+
+> [!WARNING]
+> API キーはパスワードと同じ扱いです。Git へのコミット、チャットやスクリーンショットへの貼り付けをしないでください。
+
+### 4. `.env` を作成する
 
 ```powershell
 Copy-Item .env.example .env
 notepad .env
 ```
 
-主な設定項目（詳細は `.env.example`）：
+最低限、次の 2 項目を埋めて保存します。
 
 ```dotenv
-GEMINI_API_KEY=
-GEMINI_MODEL=
-GEMINI_TIMEOUT=30
-VOICEVOX_BASE_URL=http://127.0.0.1:50021
-VOICEVOX_SPEAKER_ID=1
-VOICEVOX_ENABLED=1
+GEMINI_API_KEY=取得したAPIキー
+GEMINI_MODEL=利用するモデル名
 ```
 
-`GEMINI_MODEL` には利用できるモデル名を指定します。無料枠、利用制限、モデル提供状況は変更されるため、開発時に公式情報を確認してください。
+**モデル名について**：利用可能なモデルや無料枠は時期によって変わるため、固定の値は書いていません。[Gemini API のモデル一覧](https://ai.google.dev/gemini-api/docs/models) で確認するか、`.env` を保存した後に次のコマンドで、自分のキーで使える `generateContent` 対応モデルを表示できます。
 
-### 3. VOICEVOX
+```powershell
+$key = (Get-Content .env | Select-String '^GEMINI_API_KEY=').ToString().Split('=', 2)[1]
+(Invoke-RestMethod -Uri 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100' -Headers @{ 'x-goog-api-key' = $key }).models |
+  Where-Object { $_.supportedGenerationMethods -contains 'generateContent' } |
+  Select-Object name, displayName
+```
 
-1. [VOICEVOX 公式サイト](https://voicevox.hiroshiba.jp/) から VOICEVOX を導入します。
-2. 利用する Engine の HTTP API がローカルで利用可能であることを確認します。
-3. 必要に応じて `VOICEVOX_BASE_URL` と `VOICEVOX_SPEAKER_ID` を調整します。
+表示された `name` の `models/` を除いた部分（例：`models/xxxx` → `xxxx`）を `GEMINI_MODEL` に設定します。
 
-VOICEVOX と各音声ライブラリの利用規約・クレジット表記条件を確認してください。
+`.env` の全項目：
 
-VOICEVOX を使わない場合は `VOICEVOX_ENABLED=0` にしてください。
+| 項目 | 既定値 | 説明 |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | （空） | **必須**。Gemini API キー |
+| `GEMINI_MODEL` | （空） | **必須**。使用するモデル名 |
+| `GEMINI_TIMEOUT` | `30` | Gemini の応答待ち秒数 |
+| `SEND_DELAY_MS` | `2000` | 送信してから自分のメッセージを表示するまでの演出時間（ミリ秒）。`0` で無効 |
+| `READ_DELAY_MS` | `1000` | 自分のメッセージ表示から「既読」が付くまでの時間（ミリ秒）。`0` で無効 |
+| `VOICEVOX_BASE_URL` | `http://127.0.0.1:50021` | VOICEVOX Engine の URL |
+| `VOICEVOX_SPEAKER_ID` | `1` | 話者（キャラクター・スタイル）の ID。[一覧](docs/voicevox_speakers.md) |
+| `VOICEVOX_ENABLED` | `1` | `0` で音声読み上げを無効化 |
+| `PERSONA_FILE` | `config/persona.toml` | 人格設定ファイルの場所 |
+| `DATABASE_PATH` | `data/mascot.db` | 会話履歴 DB の場所 |
 
-### 4. アプリの起動
+### 5. VOICEVOX を準備する（音声を使う場合）
+
+1. [VOICEVOX 公式サイト](https://voicevox.hiroshiba.jp/) からダウンロードしてインストールします。
+2. **VOICEVOX アプリを起動**します。起動している間、Engine が `http://127.0.0.1:50021` で待ち受けます（マスコット使用中は VOICEVOX を閉じないでください。最小化は可）。
+3. 動作確認として、ブラウザで <http://127.0.0.1:50021/docs> を開き、API ドキュメントが表示されれば OK です。
+4. 声を変えたい場合は、**[話者 ID 一覧（docs/voicevox_speakers.md）](docs/voicevox_speakers.md)** で使いたい声の ID を探し、`.env` の `VOICEVOX_SPEAKER_ID` を変更してアプリを再起動します。
+
+   VOICEVOX を更新した・音声を追加した場合は、VOICEVOX を起動した状態で次を実行すると一覧を作り直せます。
+
+   ```powershell
+   .\.venv\Scripts\python tools\list_speakers.py
+   ```
+
+   PowerShell で直接確認する場合：
+
+   ```powershell
+   (Invoke-RestMethod http://127.0.0.1:50021/speakers) |
+     ForEach-Object { $n = $_.name; $_.styles | ForEach-Object { '{0,4}  {1}（{2}）' -f $_.id, $n, $_.name } }
+   ```
+
+音声を使わない場合は `.env` で `VOICEVOX_ENABLED=0` にしてください。
+
+> [!IMPORTANT]
+> VOICEVOX 本体と各キャラクターの音声には個別の利用規約があり、配信や公開時には「VOICEVOX:キャラクター名」などのクレジット表記が必要な場合があります。利用前に各キャラクターの規約を確認してください。
+
+### 6. 起動する
 
 ```powershell
 python main.py
 ```
 
-API キー未設定でも起動し、マスコット表示・ドラッグ・メニューの動作確認ができます（送信時にエラーが表示されます）。
+画面右下にマスコット、その横にチャットウィンドウが表示されます。メッセージを入力して Enter で会話できます。操作方法は「[使い方](#使い方)」を参照してください。
 
-キャラクターの名前・口調は `config/persona.toml` で変更できます。
+> [!NOTE]
+> `.env` が未設定でも起動はします（マスコットの表示・ドラッグ・メニューの確認用）。この場合、送信時にエラーが表示されます。
+
+### 7. カスタマイズ（任意）
+
+- **キャラクターの名前・口調**：`config/persona.toml` の `name` と `system_prompt` を編集します。
+- **立ち絵画像**：`assets/png/` に背景透過 PNG を置きます（詳細は「[PNG 素材](#png-素材)」）。
+- **表情の種類**：`config/persona.toml` の `expressions` に名前を追加し、同名の PNG を置きます。
+
+設定変更はアプリの再起動後に反映されます。
+
+### 8. 動作確認用テスト（開発者向け）
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+API キーや VOICEVOX が無くても実行できます（外部 API はすべてモック）。
+
+### トラブルシューティング
+
+| 症状 | 対処 |
+| --- | --- |
+| 「GEMINI_API_KEY / GEMINI_MODEL が未設定です」 | `.env` がプロジェクト直下にあるか、項目名の綴り、`=` の後に値があるかを確認 |
+| 「API キーが無効か、権限がありません」 | キーのコピー漏れ・前後の余分な文字を確認。AI Studio でキーが有効か確認 |
+| 「モデル '…' が見つかりません」 | 手順 4 のコマンドで使えるモデル名を確認し、`GEMINI_MODEL` を修正 |
+| 「レート制限に達しました」 | 無料枠の回数制限です。しばらく待ってから送信 |
+| 「VOICEVOX Engine に接続できません」 | VOICEVOX アプリが起動しているか、`VOICEVOX_BASE_URL` が正しいかを確認。テキスト会話はそのまま使えます |
+| 声が出ない（エラーなし） | Windows の音量・出力デバイスを確認 |
+| マスコットが見当たらない | 画面右下を確認。それでも無い場合は `data/mascot.db` を削除すると位置がリセットされます（**会話履歴も消えます**） |
+| アプリを終了したい | マスコットを右クリック →「終了」 |
 
 ## 開発ロードマップ
 

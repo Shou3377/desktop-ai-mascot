@@ -37,12 +37,22 @@ class FakeModel:
 
 
 class FakeSpeech:
-    def __init__(self):
-        self.said = []
-        self.closed = False
+    """auto=True なら say() 直後に再生開始・終了を通知する。"""
 
-    def say(self, text):
+    def __init__(self, auto=True):
+        self.said = []
+        self.tags = []
+        self.closed = False
+        self.auto = auto
+        self.callbacks = None
+
+    def say(self, text, interrupt=True, tag=None):
         self.said.append(text)
+        self.tags.append(tag)
+        if self.auto and self.callbacks:
+            self.callbacks["on_start"](tag)
+            self.callbacks["on_end"](tag)
+        return True
 
     def shutdown(self):
         self.closed = True
@@ -50,14 +60,17 @@ class FakeSpeech:
 
 @pytest.fixture
 def env(qapp, persona, tmp_path):
-    def build(result, confirm=lambda *a: True):
+    def build(result, confirm=lambda *a: True, send_delay_ms=0, read_delay_ms=0, auto_speech=True):
         memory = Memory(tmp_path / "t.db")
         avatar = PngAvatar(tmp_path / "no_assets", persona.expressions, persona.default_expression)
         mascot = MascotWindow(avatar.widget)
         chat = ChatWindow(persona.name)
         model = FakeModel(result)
-        speech = FakeSpeech()
-        ctrl = MascotController(persona, model, memory, avatar, mascot, chat, speech=speech, confirm=confirm)
+        speech = FakeSpeech(auto=auto_speech)
+        ctrl = MascotController(persona, model, memory, avatar, mascot, chat, speech=speech,
+                                confirm=confirm, send_delay_ms=send_delay_ms,
+                                read_delay_ms=read_delay_ms)
+        speech.callbacks = ctrl.speech_callbacks()
         return ctrl, memory, avatar, mascot, chat, model, speech
 
     return build
@@ -132,7 +145,7 @@ def test_unexpected_exception_does_not_crash(env):
 def test_speech_error_keeps_text_conversation(env):
     ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"))
     avatar.start_talking()
-    ctrl.speech_callbacks()["on_error"]("VOICEVOX Engine に接続できません。")
+    ctrl.speech_callbacks()["on_error"]("VOICEVOX Engine に接続できません。", None)
     assert wait_until(lambda: "VOICEVOX" in chat.status.text())
     assert not avatar.is_talking
     ctrl.shutdown()
@@ -141,9 +154,9 @@ def test_speech_error_keeps_text_conversation(env):
 def test_speech_callbacks_drive_lip_sync(env):
     ctrl, memory, avatar, *_ = env(MascotResponse("x", "normal"))
     cb = ctrl.speech_callbacks()
-    cb["on_start"]()
+    cb["on_start"](None)
     assert wait_until(lambda: avatar.is_talking)
-    cb["on_end"]()
+    cb["on_end"](None)
     assert wait_until(lambda: not avatar.is_talking)
     ctrl.shutdown()
 
@@ -180,3 +193,141 @@ def test_parse_position():
     assert parse_position("1,2") == QPoint(1, 2)
     assert parse_position("bad") is None
     assert parse_position(None) is None
+
+
+def test_send_delay_holds_fast_reply_until_user_message_shown(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("返事だよ", "happy"), send_delay_ms=400)
+    chat.input.setText("やあ")
+    chat.input.returnPressed.emit()
+    assert wait_until(lambda: model.calls, 1.0)  # AI への問い合わせは即座に開始
+    wait_until(lambda: False, 0.1)  # 返事が届くまで少し待つ
+    # 演出中: 入力欄に文字が残り編集不可、ログにはまだ何も出ない、返事も保留
+    assert chat.input.text() == "やあ" and chat.input.isReadOnly()
+    assert chat.status.text() == "送信中…"
+    assert chat.log.toPlainText() == ""
+    assert speech.said == [] and chat.busy
+    assert wait_until(lambda: not chat.busy, 2.0)
+    log = chat.log.toPlainText()
+    assert log.index("やあ") < log.index("返事だよ")
+    assert chat.input.text() == "" and not chat.input.isReadOnly()
+    assert speech.said == ["返事だよ"] and avatar.expression == "happy"
+    ctrl.shutdown()
+
+
+def test_read_receipt_stage(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("返事だよ", "happy"), send_delay_ms=200, read_delay_ms=400)
+    chat.message_submitted.emit("やあ")
+    # 段階 2: 発言は表示済み・まだ既読なし・返事は保留
+    assert wait_until(lambda: "やあ" in chat.log.toPlainText(), 1.0)
+    log = chat.log.toPlainText()
+    assert "既読" not in log and "返事だよ" not in log
+    assert speech.said == [] and chat.busy
+    # 段階 3: 既読が付いた後に返事
+    assert wait_until(lambda: not chat.busy, 2.0)
+    log = chat.log.toPlainText()
+    assert log.index("やあ") < log.index("既読") < log.index("返事だよ")
+    assert log.count("既読") == 1
+    assert speech.said == ["返事だよ"]
+    ctrl.shutdown()
+
+
+def test_history_and_clear_have_no_read_marks(env):
+    ctrl, memory, avatar, mascot, chat, *_ = env(MascotResponse("x", "normal"))
+    memory.add_message("user", "昔の発言")
+    memory.add_message("model", "昔の返事")
+    ctrl.load_history_into_chat()
+    assert "昔の発言" in chat.log.toPlainText() and "既読" not in chat.log.toPlainText()
+    chat.clear_log()
+    chat.append_mascot("新しい")
+    assert "昔の発言" not in chat.log.toPlainText()
+    ctrl.shutdown()
+
+
+def test_send_delay_holds_error_too(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(GeminiRateLimitError("レート制限です"), send_delay_ms=300)
+    chat.message_submitted.emit("やあ")
+    wait_until(lambda: False, 0.1)
+    assert chat.status.text() == "送信中…"
+    assert wait_until(lambda: not chat.busy, 2.0)
+    assert "やあ" in chat.log.toPlainText()
+    assert "レート制限" in chat.status.text()
+    ctrl.shutdown()
+
+
+def test_slow_reply_shows_thinking_after_delay(env):
+    import threading
+
+    gate = threading.Event()
+
+    class SlowModel(FakeModel):
+        def generate(self, history, text):
+            gate.wait(3)
+            return MascotResponse("遅れてごめん", "normal")
+
+    ctrl, memory, avatar, mascot, chat, model, speech = env(None, send_delay_ms=100)
+    ctrl._model = SlowModel(None)
+    chat.message_submitted.emit("やあ")
+    assert wait_until(lambda: "考え中" in chat.status.text(), 1.0)
+    assert "やあ" in chat.log.toPlainText() and chat.busy
+    gate.set()
+    assert wait_until(lambda: not chat.busy, 2.0)
+    assert "遅れてごめん" in chat.log.toPlainText()
+    ctrl.shutdown()
+
+
+def test_submit_ignored_while_sending(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), send_delay_ms=300)
+    chat.message_submitted.emit("1回目")
+    chat.message_submitted.emit("2回目")
+    assert wait_until(lambda: not chat.busy, 2.0)
+    assert [c[1] for c in model.calls] == ["1回目"]
+    ctrl.shutdown()
+
+
+def test_reply_text_appears_when_voice_starts(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("今しゃべるよ", "happy"), auto_speech=False)
+    chat.message_submitted.emit("やあ")
+    assert wait_until(lambda: speech.said, 2.0)
+    wait_until(lambda: False, 0.1)
+    # 音声合成中: セリフはまだ出さず、送信もロックしたまま
+    assert "今しゃべるよ" not in chat.log.toPlainText()
+    assert chat.busy and avatar.expression == "normal"
+    speech.callbacks["on_start"](speech.tags[0])
+    assert wait_until(lambda: "今しゃべるよ" in chat.log.toPlainText(), 1.0)
+    assert avatar.is_talking and avatar.expression == "happy" and not chat.busy
+    speech.callbacks["on_end"](speech.tags[0])
+    assert wait_until(lambda: not avatar.is_talking, 1.0)
+    ctrl.shutdown()
+
+
+def test_reply_text_shown_when_synthesis_fails(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("声なしで", "normal"), auto_speech=False)
+    chat.message_submitted.emit("やあ")
+    assert wait_until(lambda: speech.said, 2.0)
+    speech.callbacks["on_error"]("VOICEVOX Engine に接続できません。", speech.tags[0])
+    assert wait_until(lambda: "声なしで" in chat.log.toPlainText(), 1.0)
+    assert not chat.busy and "VOICEVOX" in chat.status.text()
+    ctrl.shutdown()
+
+
+def test_reply_text_shown_when_voice_dropped(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(
+        MascotResponse("破棄された", "normal"), auto_speech=False)
+    chat.message_submitted.emit("やあ")
+    assert wait_until(lambda: speech.said, 2.0)
+    speech.callbacks["on_dropped"](speech.tags[0])
+    assert wait_until(lambda: "破棄された" in chat.log.toPlainText(), 1.0)
+    assert not chat.busy
+    ctrl.shutdown()
+
+
+def test_reply_shown_immediately_without_speech(env):
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("すぐ出る", "happy"))
+    ctrl.attach_speech(None)
+    chat.message_submitted.emit("やあ")
+    assert wait_until(lambda: "すぐ出る" in chat.log.toPlainText(), 2.0)
+    assert not chat.busy
+    ctrl.shutdown()

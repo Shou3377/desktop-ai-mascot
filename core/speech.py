@@ -2,13 +2,19 @@
 
 Qt に依存せず、イベントはコールバックで通知する。コールバックはワーカースレッドから
 呼ばれるため、UI 側は Qt の signal を経由してメインスレッドで処理すること。
+
+各コールバックには say() に渡した tag が渡されるので、どのセリフの音声かを判別できる。
+  on_start(tag)        : 再生開始直前 (セリフ表示のタイミング)
+  on_end(tag)          : 再生終了 (再生失敗時も呼ばれる)
+  on_error(msg, tag)   : 合成または再生に失敗
+  on_dropped(tag)      : 再生されずに破棄された (clear / shutdown)
 """
 from __future__ import annotations
 
 import queue
 import sys
 import threading
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol
 
 
 class Synthesizer(Protocol):
@@ -48,8 +54,8 @@ def default_player() -> AudioPlayer:
     return WinsoundPlayer() if sys.platform == "win32" else NullPlayer()
 
 
-Callback = Callable[[], None]
-ErrorCallback = Callable[[str], None]
+TagCallback = Callable[[Any], None]
+ErrorCallback = Callable[[str, Any], None]
 
 _STOP = object()
 
@@ -59,41 +65,54 @@ class SpeechQueue:
         self,
         synthesizer: Synthesizer,
         player: AudioPlayer,
-        on_start: Callback | None = None,
-        on_end: Callback | None = None,
+        on_start: TagCallback | None = None,
+        on_end: TagCallback | None = None,
         on_error: ErrorCallback | None = None,
+        on_dropped: TagCallback | None = None,
     ) -> None:
         self._synth = synthesizer
         self._player = player
-        self._on_start = on_start or (lambda: None)
-        self._on_end = on_end or (lambda: None)
-        self._on_error = on_error or (lambda msg: None)
+        self._on_start = on_start or (lambda tag: None)
+        self._on_end = on_end or (lambda tag: None)
+        self._on_error = on_error or (lambda msg, tag: None)
+        self._on_dropped = on_dropped or (lambda tag: None)
         self._queue: queue.Queue = queue.Queue()
         self._generation = 0
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="speech-worker", daemon=True)
         self._thread.start()
 
-    def say(self, text: str, interrupt: bool = True) -> None:
-        """読み上げを予約する。interrupt=True なら未再生の予約を破棄する。"""
+    def say(self, text: str, interrupt: bool = True, tag: Any = None) -> bool:
+        """読み上げを予約する。interrupt=True なら未再生の予約を破棄する。
+
+        空文字なら何もせず False を返す。
+        """
         text = text.strip()
         if not text:
-            return
+            return False
         if interrupt:
             self.clear()
         with self._lock:
             gen = self._generation
-        self._queue.put((gen, text))
+        self._queue.put((gen, text, tag))
+        return True
 
     def clear(self) -> None:
         """未再生の予約を破棄する (再生中の音声は最後まで流れる)。"""
         with self._lock:
             self._generation += 1
+        keep = []
         while True:
             try:
-                self._queue.get_nowait()
+                item = self._queue.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(item, tuple):
+                self._on_dropped(item[2])
+            else:  # 制御用 (wait_idle の Event 等) は残す
+                keep.append(item)
+        for item in keep:
+            self._queue.put(item)
 
     def shutdown(self, timeout: float = 2.0) -> None:
         self.clear()
@@ -118,22 +137,26 @@ class SpeechQueue:
             if isinstance(item, threading.Event):
                 item.set()
                 continue
-            gen, text = item
+            gen, text, tag = item
             with self._lock:
-                if gen != self._generation:
-                    continue
+                stale = gen != self._generation
+            if stale:
+                self._on_dropped(tag)
+                continue
             try:
                 wav = self._synth.synthesize(text)
             except Exception as e:  # 合成失敗でも会話は続ける
-                self._on_error(str(e))
+                self._on_error(str(e), tag)
                 continue
             with self._lock:
-                if gen != self._generation:
-                    continue
-            self._on_start()
+                stale = gen != self._generation
+            if stale:
+                self._on_dropped(tag)
+                continue
+            self._on_start(tag)
             try:
                 self._player.play(wav)
             except Exception as e:
-                self._on_error(f"音声の再生に失敗しました: {e}")
+                self._on_error(f"音声の再生に失敗しました: {e}", tag)
             finally:
-                self._on_end()
+                self._on_end(tag)

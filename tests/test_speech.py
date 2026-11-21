@@ -33,22 +33,22 @@ class Player:
 
 def test_plays_in_order_with_callbacks():
     events = []
-    q = SpeechQueue(Synth(), Player(), on_start=lambda: events.append("start"),
-                    on_end=lambda: events.append("end"))
-    q.say("a", interrupt=False)
-    q.say("b", interrupt=False)
+    q = SpeechQueue(Synth(), Player(), on_start=lambda tag: events.append(("start", tag)),
+                    on_end=lambda tag: events.append(("end", tag)))
+    q.say("a", interrupt=False, tag=1)
+    q.say("b", interrupt=False, tag=2)
     assert q.wait_idle()
-    assert events == ["start", "end", "start", "end"]
+    assert events == [("start", 1), ("end", 1), ("start", 2), ("end", 2)]
     q.shutdown()
 
 
 def test_synthesis_failure_reports_error_without_start():
     events, errors = [], []
-    q = SpeechQueue(Synth(fail=True), Player(), on_start=lambda: events.append("start"),
-                    on_error=errors.append)
-    q.say("a")
+    q = SpeechQueue(Synth(fail=True), Player(), on_start=lambda tag: events.append(("start", tag)),
+                    on_error=lambda msg, tag: errors.append((msg, tag)))
+    q.say("a", tag="t")
     assert q.wait_idle()
-    assert errors == ["engine down"] and events == []
+    assert errors == [("engine down", "t")] and events == []
     q.shutdown()
 
 
@@ -58,32 +58,34 @@ def test_player_failure_still_calls_on_end():
             raise OSError("no device")
 
     events, errors = [], []
-    q = SpeechQueue(Synth(), BadPlayer(), on_start=lambda: events.append("start"),
-                    on_end=lambda: events.append("end"), on_error=errors.append)
+    q = SpeechQueue(Synth(), BadPlayer(), on_start=lambda tag: events.append(("start", tag)),
+                    on_end=lambda tag: events.append(("end", tag)), on_error=lambda msg, tag: errors.append((msg, tag)))
     q.say("a")
     assert q.wait_idle()
-    assert events == ["start", "end"] and len(errors) == 1
+    assert events == [("start", None), ("end", None)] and len(errors) == 1
     q.shutdown()
 
 
 def test_interrupt_drops_pending_items():
     gate = threading.Event()
     player = Player(gate=gate)
-    q = SpeechQueue(Synth(), player)
+    dropped = []
+    q = SpeechQueue(Synth(), player, on_dropped=dropped.append)
     q.say("first")
     assert player.playing.wait(2)  # first が再生中 (ブロック中)
-    q.say("second", interrupt=False)
+    q.say("second", interrupt=False, tag="second")
     q.say("third")  # 未再生の second を破棄
     gate.set()
     assert q.wait_idle()
     assert player.played == [b"first", b"third"]
+    assert dropped == ["second"]  # 破棄も通知される
     q.shutdown()
 
 
 def test_empty_text_ignored():
     s = Synth()
     q = SpeechQueue(s, Player())
-    q.say("   ")
+    assert q.say("   ") is False
     assert q.wait_idle()
     assert s.texts == []
     q.shutdown()
