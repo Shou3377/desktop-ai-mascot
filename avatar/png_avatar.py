@@ -1,6 +1,7 @@
 """透過 PNG による立ち絵アバター。
 
-assets/png/<expression>.png を表示し、発話中は talking.png と交互に切り替えて口パクする。
+assets/png/<expression>.png を表示し、発話中は talking.png を表示する
+(mouth_interval_ms > 0 なら表情と交互に切り替えて口パクする)。
 素材が無い表情は QPainter で描いた仮画像で代替するため、素材なしでも動作確認できる。
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ class PngAvatar(Avatar):
         expressions: Iterable[str],
         default_expression: str = "normal",
         size: int = PLACEHOLDER_SIZE,
-        mouth_interval_ms: int = 150,
+        mouth_interval_ms: int = 0,  # 0: 喋っている間は talking.png を出し続ける / >0: 表情と交互に切り替える
         parent: QWidget | None = None,
         height: int | None = None,
     ) -> None:
@@ -48,8 +49,9 @@ class PngAvatar(Avatar):
         self._expression = default_expression
         self._talking = False
         self._mouth_open = False
+        self._mouth_interval_ms = max(0, mouth_interval_ms)
         self._timer = QTimer(self.widget)
-        self._timer.setInterval(mouth_interval_ms)
+        self._timer.setInterval(self._mouth_interval_ms)
         self._timer.timeout.connect(self._toggle_mouth)
         self.set_height(height)
 
@@ -63,7 +65,8 @@ class PngAvatar(Avatar):
             return
         self._talking = True
         self._mouth_open = True
-        self._timer.start()
+        if self._mouth_interval_ms > 0:  # 交互切り替えモードのときだけ
+            self._timer.start()
         self._render()
 
     def stop_talking(self) -> None:

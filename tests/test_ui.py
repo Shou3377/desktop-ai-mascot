@@ -738,3 +738,14 @@ def test_saved_number(tmp_path):
     m.set_setting("k", "broken")
     assert saved_number(m, "k", 2.0) == 2.0
     m.close()
+
+
+def test_talking_image_is_shown_continuously_by_default(qapp, persona, tmp_path):
+    a = PngAvatar(tmp_path, persona.expressions, "normal")
+    a.set_expression("happy")
+    a.start_talking()
+    frames = set()
+    wait_until(lambda: frames.add(a.current_frame) or False, 0.4)
+    assert frames == {TALKING}  # 交互に切り替わらない
+    a.stop_talking()
+    assert a.current_frame == "happy"

@@ -99,7 +99,7 @@ data/                    # SQLite DB (Git 管理対象外、初回起動時に�
 
 ### PNG 素材
 
-`assets/png/` に `<表情名>.png`（背景透過）を置くと使われます。表情名は `config/persona.toml` の `expressions`（既定: `normal`, `happy`, `sad`, `surprised`, `angry`）と、口パク用の `talking.png` です。無い表情は仮の顔画像で表示されます。表情を増やす場合は `expressions` に名前を追加し、同名の PNG を置いてください。
+`assets/png/` に `<表情名>.png`（背景透過）を置くと使われます。表情名は `config/persona.toml` の `expressions`（既定: `normal`, `happy`, `sad`, `surprised`, `angry`）と、喋っている間ずっと表示される `talking.png` です。無い表情は仮の顔画像で表示されます。表情を増やす場合は `expressions` に名前を追加し、同名の PNG を置いてください。
 
 キャラクター画像は素材ごとに利用条件が異なるため、`assets/png/*.png` は `.gitignore` で Git の管理対象外にしています（各自の環境に置いてください）。
 
