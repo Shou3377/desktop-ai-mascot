@@ -367,6 +367,35 @@ python -m pytest
 
 API キーや VOICEVOX が無くても実行できます（外部 API はすべてモック）。
 
+### 9. exe にする（任意）
+
+Python をインストールしていない環境でもダブルクリックで起動できるよう、exe（フォルダ形式）にビルドできます。PyInstaller を使います（`requirements-dev.txt` に含まれています）。
+
+```powershell
+pip install -r requirements-dev.txt
+.\.venv\Scripts\python tools\build_exe.py
+```
+
+数分で `dist\DesktopMascot\` ができます（約 130 MB）。
+
+```text
+dist\DesktopMascot\
+├── DesktopMascot.exe     ← これを起動する
+├── _internal\            ← 実行に必要なファイル（触らない）
+├── .env.example          ← .env にコピーして API キー等を書く
+├── config\persona.toml   ← 人格・口調（編集可）
+├── assets\png\           ← 立ち絵の PNG
+├── docs\, README.md
+└── data\                 ← 初回起動時に作られる（会話履歴・設定・エラーログ）
+```
+
+- `.env`（API キー）は**既定ではコピーしません**（フォルダを人に渡したときにキーが漏れないように）。`dist\DesktopMascot\.env.example` を `.env` にコピーして書くか、`--copy-env` を付けてビルドすると手元の `.env` もコピーします。
+- exe 版は exe と同じフォルダの `.env`・`config\`・`assets\png\`・`data\` を使います。開発時（`python main.py`）とは会話履歴・設定が別になります。共有したい場合は `.env` の `DATABASE_PATH` に同じ DB の絶対パスを指定してください。
+- 再ビルドしても、exe フォルダの `data\`・`.env`・`config\`・`assets\` はそのまま残ります。
+- コンソールは出ません。予期しないエラーはダイアログで知らせ、`data\error.log` に記録します。
+- VOICEVOX は別途インストール・起動が必要です（exe には含まれません）。
+- `build\`・`dist\` は Git の管理対象外です。
+
 ### トラブルシューティング
 
 | 症状 | 対処 |

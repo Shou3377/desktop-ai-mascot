@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import sys
+import traceback
+from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from avatar.png_avatar import PngAvatar
-from core.config import ConfigError, load_config
+from core.config import PROJECT_ROOT, ConfigError, load_config
 from core.gemini_client import GeminiClient
 from core.lookup import default_web_lookup
 from core.memory import Memory
@@ -23,7 +26,31 @@ from ui.controller import (
 from ui.mascot_window import MascotWindow
 
 
+def install_error_handler(log_path: Path) -> None:
+    """想定外の例外を data/error.log に記録し、ダイアログで知らせる。
+
+    exe (コンソール無し) では標準エラー出力が見えないため。ログに API キー等は含めない。
+    """
+
+    def hook(exc_type, exc, tb) -> None:
+        detail = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} =====\n{detail}")
+        except OSError:
+            pass
+        if QApplication.instance() is not None:
+            QMessageBox.critical(
+                None, "Desktop Mascot - エラー",
+                f"予期しないエラーが発生しました。\n{exc_type.__name__}: {exc}\n\n詳細: {log_path}",
+            )
+
+    sys.excepthook = hook
+
+
 def main() -> int:
+    install_error_handler(PROJECT_ROOT / "data" / "error.log")
     app = QApplication(sys.argv)
     app.setApplicationName("Desktop Mascot")
     app.setQuitOnLastWindowClosed(False)  # チャットを閉じても終了しない。終了は右クリックメニューから

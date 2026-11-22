@@ -13,3 +13,8 @@ data/
 # キャラクター画像 (利用条件が素材ごとに異なるため Git で管理しない)
 assets/png/*.png
 assets/live2d/
+
+# exe ビルドの出力
+build/
+dist/
+*.spec

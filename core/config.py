@@ -2,12 +2,26 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+def _app_dir() -> Path:
+    """ユーザーが編集するファイル (.env, config/, assets/, data/) を置くフォルダ。
+
+    exe (PyInstaller) で動かしているときは exe のあるフォルダ、開発時はプロジェクトのルート。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+PROJECT_ROOT = _app_dir()
+# exe に同梱した既定ファイルの場所 (exe 横に config/ が無いときの予備)
+BUNDLED_ROOT = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT))
 # 立ち絵は大きな画像が多いため、既定では高さ 400px に縮小して表示する (0 で原寸)
 DEFAULT_AVATAR_HEIGHT = 400
 
@@ -140,7 +154,10 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
             load_dotenv(PROJECT_ROOT / ".env")
         env = os.environ
 
-    persona_path = _path(env.get("PERSONA_FILE"), PROJECT_ROOT / "config" / "persona.toml")
+    default_persona = PROJECT_ROOT / "config" / "persona.toml"
+    if not default_persona.is_file():
+        default_persona = BUNDLED_ROOT / "config" / "persona.toml"
+    persona_path = _path(env.get("PERSONA_FILE"), default_persona)
     return AppConfig(
         gemini_api_key=(env.get("GEMINI_API_KEY") or "").strip(),
         gemini_model=(env.get("GEMINI_MODEL") or "").strip(),
