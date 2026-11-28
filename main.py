@@ -19,7 +19,7 @@ from core.voicevox import VoicevoxClient
 from integrations.wikipedia import WikipediaClient
 from ui.chat_window import ChatWindow
 from ui.controller import (
-    SETTING_HEIGHT, SETTING_ON_TOP, SETTING_POS, SETTING_SPEED, SETTING_TRIVIA_SOURCE,
+    SETTING_HEIGHT, SETTING_ON_TOP, SETTING_PITCH, SETTING_POS, SETTING_SPEED, SETTING_TRIVIA_SOURCE,
     MascotController, parse_position,
     saved_number,
 )
@@ -68,6 +68,7 @@ def main() -> int:
     # 右クリックメニューで選んだ値があればそれを、無ければ .env の値を使う
     height = int(saved_number(memory, SETTING_HEIGHT, config.avatar_height))
     speed = saved_number(memory, SETTING_SPEED, config.voicevox_speed)
+    pitch = saved_number(memory, SETTING_PITCH, config.voicevox_pitch)
 
     avatar = PngAvatar(config.assets_dir, persona.expressions, persona.default_expression, height=height)
     mascot = MascotWindow(avatar.widget, always_on_top=always_on_top)
@@ -94,7 +95,7 @@ def main() -> int:
         trivia_source=memory.get_setting(SETTING_TRIVIA_SOURCE) or config.trivia_source,
     )
     if config.voicevox_enabled:
-        voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id, speed=speed)
+        voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id, speed=speed, pitch=pitch)
         controller.attach_speech(
             SpeechQueue(voicevox, default_player(), **controller.speech_callbacks()), synthesizer=voicevox
         )

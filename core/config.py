@@ -59,6 +59,7 @@ class AppConfig:
     voicevox_speaker_id: int
     voicevox_enabled: bool
     voicevox_speed: float
+    voicevox_pitch: float
     avatar_height: int
     database_path: Path
     assets_dir: Path
@@ -178,6 +179,7 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         voicevox_speaker_id=_int(env.get("VOICEVOX_SPEAKER_ID"), 1),
         voicevox_enabled=_bool(env.get("VOICEVOX_ENABLED"), True),
         voicevox_speed=_float(env.get("VOICEVOX_SPEED"), 1.0),
+        voicevox_pitch=_float(env.get("VOICEVOX_PITCH"), 0.0),
         avatar_height=max(0, _int(env.get("AVATAR_HEIGHT"), DEFAULT_AVATAR_HEIGHT)),
         database_path=_path(env.get("DATABASE_PATH"), PROJECT_ROOT / "data" / "mascot.db"),
         assets_dir=_path(env.get("ASSETS_DIR"), PROJECT_ROOT / "assets" / "png"),

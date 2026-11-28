@@ -88,6 +88,8 @@ def test_speed_and_height_settings():
     assert cfg.voicevox_speed == 1.3 and cfg.avatar_height == 350
     d = load_config({})
     assert d.voicevox_speed == 1.0 and d.avatar_height == 400
+    assert d.voicevox_pitch == 0.0
+    assert load_config({"VOICEVOX_PITCH": "-0.06"}).voicevox_pitch == -0.06
     assert load_config({"AVATAR_HEIGHT": "0"}).avatar_height == 0  # 原寸
     assert load_config({"AVATAR_HEIGHT": "-5"}).avatar_height == 0
 

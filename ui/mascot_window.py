@@ -8,7 +8,15 @@ from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
 from core.config import TRIVIA_SOURCE_LABELS
 
 SPEED_PRESETS = (0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0)
+# 声の高さ (VOICEVOX の pitchScale)。マイナスほど低い
+PITCH_PRESETS = (-0.12, -0.09, -0.06, -0.03, 0.0, 0.03, 0.06)
 HEIGHT_PRESETS = (150, 200, 250, 300, 400, 500, 600, 0)  # 0 は原寸
+
+
+def pitch_label(value: float) -> str:
+    if value == 0:
+        return "0（標準）"
+    return f"{value:+.2f}" + ("（低め）" if value < 0 else "（高め）")
 
 
 class MascotWindow(QWidget):
@@ -20,6 +28,7 @@ class MascotWindow(QWidget):
     quit_requested = Signal()
     moved = Signal(QPoint)
     speed_selected = Signal(float)
+    pitch_selected = Signal(float)
     height_selected = Signal(int)  # 0 は原寸
     trivia_source_selected = Signal(str)
 
@@ -45,6 +54,7 @@ class MascotWindow(QWidget):
         self._trivia_action = QAction("雑学BGMモード", self, checkable=True)
         self._trivia_action.toggled.connect(self.trivia_toggled.emit)
         self._speed: float | None = None  # None: 音声無効なので速度メニューを出さない
+        self._pitch: float | None = None  # None: 音声無効なので声の高さメニューを出さない
         self._height = 0
         self._trivia_source: str | None = None
         self._trivia_sources: list[str] = []
@@ -129,6 +139,10 @@ class MascotWindow(QWidget):
         """None なら読み上げ速度メニューを出さない (音声無効時)。"""
         self._speed = speed
 
+    def set_current_pitch(self, pitch: float | None) -> None:
+        """None なら声の高さメニューを出さない (音声無効時)。"""
+        self._pitch = pitch
+
     def set_current_height(self, height: int) -> None:
         self._height = height
 
@@ -152,7 +166,7 @@ class MascotWindow(QWidget):
         values = list(presets)
         if current not in values:  # .env で指定した値など、プリセットに無い値も選べるようにする
             values.append(current)
-            values.sort(key=lambda v: (v == 0, v))
+            values.sort(key=lambda v: (v == 0 and isinstance(v, int), v))
         for value in values:
             action = sub.addAction(label(value))
             action.setCheckable(True)
@@ -173,6 +187,9 @@ class MascotWindow(QWidget):
         self._add_choice_menu(
             menu, "読み上げ速度", SPEED_PRESETS, self._speed,
             lambda v: f"{v:g} 倍" + ("（標準）" if v == 1.0 else ""), self.speed_selected.emit,
+        )
+        self._add_choice_menu(
+            menu, "声の高さ", PITCH_PRESETS, self._pitch, pitch_label, self.pitch_selected.emit,
         )
         self._add_choice_menu(
             menu, "サイズ", HEIGHT_PRESETS, self._height,

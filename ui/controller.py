@@ -46,6 +46,7 @@ class ChatModel(Protocol):
 SETTING_ON_TOP = "always_on_top"
 SETTING_POS = "window_pos"
 SETTING_SPEED = "voice_speed"
+SETTING_PITCH = "voice_pitch"
 SETTING_HEIGHT = "avatar_height"
 SETTING_TRIVIA_SOURCE = "trivia_source"
 SETTING_TRIVIA_TOPICS = "trivia_topics"
@@ -168,6 +169,7 @@ class MascotController(QObject):
         )
         mascot_window.moved.connect(self._save_position)
         mascot_window.speed_selected.connect(self.set_speech_speed)
+        mascot_window.pitch_selected.connect(self.set_speech_pitch)
         mascot_window.height_selected.connect(self.set_avatar_height)
 
     # --- SpeechQueue 用コールバック (ワーカースレッドから呼ばれる → signal へ) ---
@@ -184,6 +186,7 @@ class MascotController(QObject):
         self._speech = speech
         self._synth = synthesizer
         self._mascot.set_current_speed(getattr(synthesizer, "speed", None))
+        self._mascot.set_current_pitch(getattr(synthesizer, "pitch", None))
 
     # --- 読み上げ速度・サイズ ---
     @Slot(float)
@@ -195,6 +198,16 @@ class MascotController(QObject):
         self._mascot.set_current_speed(actual)
         self._memory.set_setting(SETTING_SPEED, str(actual))
         self._chat.show_status(f"読み上げ速度: {actual:g} 倍（次に喋る文から反映）")
+
+    @Slot(float)
+    def set_speech_pitch(self, pitch: float) -> None:
+        if self._synth is None or not hasattr(self._synth, "pitch"):
+            return
+        self._synth.pitch = pitch  # 範囲外は合成器側で丸める
+        actual = self._synth.pitch
+        self._mascot.set_current_pitch(actual)
+        self._memory.set_setting(SETTING_PITCH, str(actual))
+        self._chat.show_status(f"声の高さ: {actual:+.2f}（次に喋る文から反映）")
 
     @Slot(int)
     def set_avatar_height(self, height: int) -> None:

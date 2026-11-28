@@ -38,7 +38,7 @@ def test_synthesize():
     assert s.calls[0][0] == "http://h:1/audio_query"
     assert s.calls[0][1]["params"] == {"text": "こんにちは", "speaker": 7}
     assert s.calls[1][0] == "http://h:1/synthesis"
-    assert s.calls[1][1]["json"] == {"q": 1, "speedScale": 1.0}
+    assert s.calls[1][1]["json"] == {"q": 1, "speedScale": 1.0, "pitchScale": 0.0}
 
 
 def test_speed_is_applied_and_clamped():
@@ -67,3 +67,16 @@ def test_http_error():
 def test_empty_audio():
     with pytest.raises(VoicevoxError):
         VoicevoxClient(session=S([R(body={}), R(content=b"")])).synthesize("a")
+
+
+def test_pitch_is_applied_and_clamped():
+    s = S([R(body={}), R(content=b"wav"), R(body={}), R(content=b"wav")])
+    v = VoicevoxClient(session=s, pitch=-0.06)
+    v.synthesize("あ")
+    assert s.calls[1][1]["json"]["pitchScale"] == -0.06
+    v.pitch = -1  # 範囲外は -0.15〜0.15 に丸める
+    assert v.pitch == -0.15
+    v.synthesize("い")
+    assert s.calls[3][1]["json"]["pitchScale"] == -0.15
+    assert VoicevoxClient(pitch=0.5).pitch == 0.15
+    assert VoicevoxClient(pitch="x").pitch == 0.0

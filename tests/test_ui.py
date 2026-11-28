@@ -655,6 +655,8 @@ class FakeSynth:
     def speed(self, v):
         self._speed = max(0.5, min(2.0, v))
 
+    pitch = 0.0
+
 
 def test_avatar_height_scaling(qapp, persona, tmp_path):
     from PySide6.QtGui import QPixmap, Qt as QtGui_Qt
@@ -957,4 +959,21 @@ def test_trivia_source_menu(env, tmp_path):
     assert "Wikipedia" in chat.status.text()
     sub = next(a.menu() for a in mascot.build_menu().actions() if a.text() == "雑学のネタ")
     assert next(a for a in sub.actions() if a.isChecked()).text().startswith("Wikipedia")
+    ctrl.shutdown()
+
+
+def test_pitch_menu(env):
+    from ui.controller import SETTING_PITCH
+
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"))
+    assert "声の高さ" not in [a.text() for a in mascot.build_menu().actions()]  # 音声無効なら出さない
+    synth = FakeSynth()
+    ctrl.attach_speech(speech, synthesizer=synth)
+    pitch_menu = next(a.menu() for a in mascot.build_menu().actions() if a.text() == "声の高さ")
+    labels = [a.text() for a in pitch_menu.actions()]
+    assert labels[0] == "-0.12（低め）" and "0（標準）" in labels
+    assert next(a for a in pitch_menu.actions() if a.isChecked()).text() == "0（標準）"
+    next(a for a in pitch_menu.actions() if a.text() == "-0.06（低め）").trigger()
+    assert synth.pitch == -0.06 and memory.get_setting(SETTING_PITCH) == "-0.06"
+    assert "-0.06" in chat.status.text()
     ctrl.shutdown()
