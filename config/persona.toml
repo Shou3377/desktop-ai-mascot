@@ -3,7 +3,7 @@
 # プロンプト中の {name} は name の値に置き換わる。
 
 [persona]
-name = "宵"
+name = "酔"
 
 # 表情として許可する値。assets/png/<expression>.png が対応する素材。
 # "talking" は口パク用なので AI からの指定対象には含めない。

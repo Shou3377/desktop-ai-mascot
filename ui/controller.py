@@ -92,6 +92,7 @@ class MascotController(QObject):
         web: WebLookup | None = None,
         wikipedia=None,  # random_article() を持つもの (雑学のネタを Wikipedia にするとき)
         trivia_source: str = "auto",
+        keep_awake=None,  # on()/off() を持つもの。雑学 BGM の間 PC をスリープさせない
     ) -> None:
         super().__init__()
         self._persona = persona
@@ -126,6 +127,7 @@ class MascotController(QObject):
 
         # 雑学 BGM モード
         self._trivia_on = False
+        self._keep_awake = keep_awake
         self._trivia_inflight = False
         self._trivia_next: tuple[MascotResponse, NoteExcerpt | None] | None = None
         self._trivia_tag: int | None = None  # 予約中・再生中の雑学
@@ -470,6 +472,8 @@ class MascotController(QObject):
         return self._trivia_on
 
     def _sync_trivia_ui(self) -> None:
+        if self._keep_awake is not None:
+            (self._keep_awake.on if self._trivia_on and not self._closed else self._keep_awake.off)()
         self._chat.set_trivia_checked(self._trivia_on)
         self._mascot.set_trivia_checked(self._trivia_on)
 
@@ -634,6 +638,8 @@ class MascotController(QObject):
         if self._closed:
             return
         self._closed = True
+        if self._keep_awake is not None:
+            self._keep_awake.off()
         self._executor.shutdown(wait=False, cancel_futures=True)
         self._trivia_executor.shutdown(wait=False, cancel_futures=True)
         if self._speech is not None:

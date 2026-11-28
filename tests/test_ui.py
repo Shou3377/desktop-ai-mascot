@@ -105,7 +105,8 @@ class FakeSpeech:
 @pytest.fixture
 def env(qapp, persona, tmp_path):
     def build(result, confirm=lambda *a: True, send_delay_ms=0, read_delay_ms=0, auto_speech=True,
-              trivia=(), trivia_gap_ms=0, trivia_retry_ms=1000, with_speech=True, notes=None):
+              trivia=(), trivia_gap_ms=0, trivia_retry_ms=1000, with_speech=True, notes=None,
+              keep_awake=None):
         memory = Memory(tmp_path / "t.db")
         avatar = PngAvatar(tmp_path / "no_assets", persona.expressions, persona.default_expression)
         mascot = MascotWindow(avatar.widget)
@@ -116,7 +117,7 @@ def env(qapp, persona, tmp_path):
                                 speech=speech if with_speech else None,
                                 confirm=confirm, send_delay_ms=send_delay_ms,
                                 read_delay_ms=read_delay_ms, trivia_gap_ms=trivia_gap_ms,
-                                trivia_retry_ms=trivia_retry_ms, notes=notes)
+                                trivia_retry_ms=trivia_retry_ms, notes=notes, keep_awake=keep_awake)
         speech.callbacks = ctrl.speech_callbacks()
         return ctrl, memory, avatar, mascot, chat, model, speech
 
@@ -977,3 +978,19 @@ def test_pitch_menu(env):
     assert synth.pitch == -0.06 and memory.get_setting(SETTING_PITCH) == "-0.06"
     assert "-0.06" in chat.status.text()
     ctrl.shutdown()
+
+
+def test_trivia_mode_keeps_pc_awake(env):
+    from core.power import KeepAwake
+
+    calls = []
+    awake = KeepAwake(set_state=lambda flags: calls.append(flags) or 1)
+    ctrl, memory, avatar, mascot, chat, model, speech = env(MascotResponse("x", "normal"), keep_awake=awake)
+    assert not awake.active
+    ctrl.set_trivia_mode(True)
+    assert awake.active
+    ctrl.set_trivia_mode(False)
+    assert not awake.active
+    ctrl.set_trivia_mode(True)
+    ctrl.shutdown()  # 終了時も必ず解除
+    assert not awake.active

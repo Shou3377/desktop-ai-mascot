@@ -14,6 +14,7 @@ from core.gemini_client import GeminiClient
 from core.lookup import default_web_lookup
 from core.memory import Memory
 from core.notes import NoteLibrary
+from core.power import KeepAwake
 from core.speech import SpeechQueue, default_player
 from core.voicevox import VoicevoxClient
 from integrations.wikipedia import WikipediaClient
@@ -93,6 +94,7 @@ def main() -> int:
         web=default_web_lookup() if config.web_lookup_enabled else None,
         wikipedia=WikipediaClient(),
         trivia_source=memory.get_setting(SETTING_TRIVIA_SOURCE) or config.trivia_source,
+        keep_awake=KeepAwake(),
     )
     if config.voicevox_enabled:
         voicevox = VoicevoxClient(config.voicevox_base_url, config.voicevox_speaker_id, speed=speed, pitch=pitch)
