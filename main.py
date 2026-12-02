@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from avatar.png_avatar import PngAvatar
 from core.config import PROJECT_ROOT, ConfigError, load_config
 from core.gemini_client import GeminiClient
+from core.strata_client import StrataClient
 from core.lookup import default_web_lookup
 from core.memory import Memory
 from core.notes import NoteLibrary
@@ -76,14 +77,25 @@ def main() -> int:
     mascot.set_current_height(avatar.height or 0)
     chat = ChatWindow(persona.name)
 
-    gemini = GeminiClient(
-        api_key=config.gemini_api_key,
-        model=config.gemini_model,
-        persona=persona,
-        timeout=config.gemini_timeout,
-    )
+    if config.llm_provider == "gemini":
+        chat_model = GeminiClient(
+            api_key=config.gemini_api_key,
+            model=config.gemini_model,
+            persona=persona,
+            timeout=config.gemini_timeout,
+        )
+    else:
+        chat_model = StrataClient(
+            persona,
+            base_url=config.strata_base_url,
+            model=config.strata_model,
+            api_key=config.strata_api_key,
+            timeout=config.strata_timeout,
+            reasoning_effort=config.strata_reasoning_effort,
+            reasoning_budget=config.strata_reasoning_budget,
+        )
     controller = MascotController(
-        persona, gemini, memory, avatar, mascot, chat,
+        persona, chat_model, memory, avatar, mascot, chat,
         send_delay_ms=config.send_delay_ms,
         read_delay_ms=config.read_delay_ms,
         trivia_gap_ms=config.trivia_gap_ms,
@@ -106,7 +118,7 @@ def main() -> int:
     app.aboutToQuit.connect(controller.shutdown)
 
     controller.load_history_into_chat()
-    if not config.gemini_api_key or not config.gemini_model:
+    if config.llm_provider == "gemini" and (not config.gemini_api_key or not config.gemini_model):
         chat.show_status("GEMINI_API_KEY / GEMINI_MODEL が未設定です。.env を作成してください。", error=True)
     elif avatar.placeholder_used:
         chat.show_status("PNG 素材が無い表情は仮画像で表示しています。")

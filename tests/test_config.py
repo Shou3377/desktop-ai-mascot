@@ -104,3 +104,25 @@ def test_trivia_source_setting():
     assert load_config({}).trivia_source == "auto"
     assert load_config({"TRIVIA_SOURCE": "Wikipedia"}).trivia_source == "wikipedia"
     assert load_config({"TRIVIA_SOURCE": "random"}).trivia_source == "auto"
+
+
+def test_llm_provider_settings():
+    d = load_config({})
+    assert d.llm_provider == "strata"
+    assert d.strata_base_url == "http://127.0.0.1:8080/v1"
+    assert d.strata_model == "" and d.strata_api_key == ""
+    assert d.strata_timeout == 180.0
+    assert load_config({"LLM_PROVIDER": "Gemini"}).llm_provider == "gemini"
+    assert load_config({"LLM_PROVIDER": "sync-strata"}).llm_provider == "strata"
+    assert load_config({"LLM_PROVIDER": "unknown"}).llm_provider == "strata"
+    cfg = load_config({"STRATA_BASE_URL": "http://127.0.0.1:9000/v1/", "STRATA_MODEL": " m ", "STRATA_TIMEOUT": "60"})
+    assert cfg.strata_base_url == "http://127.0.0.1:9000/v1"
+    assert cfg.strata_model == "m" and cfg.strata_timeout == 60.0
+
+
+def test_strata_reasoning_settings():
+    d = load_config({})
+    assert d.strata_reasoning_effort == "low" and d.strata_reasoning_budget == 1024
+    cfg = load_config({"STRATA_REASONING_EFFORT": "", "STRATA_REASONING_BUDGET": "0"})
+    assert cfg.strata_reasoning_effort == "" and cfg.strata_reasoning_budget == 0
+    assert load_config({"STRATA_REASONING_EFFORT": "High"}).strata_reasoning_effort == "high"

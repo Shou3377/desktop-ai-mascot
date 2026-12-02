@@ -1,4 +1,4 @@
-"""Qt を offscreen で動かす結合テスト (Gemini / 音声はフェイク)。"""
+"""Qt を offscreen で動かす結合テスト (LLM / 音声はフェイク)。"""
 import time
 
 import pytest
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 from avatar.png_avatar import TALKING, PngAvatar
 import json
 
-from core.gemini_client import GeminiConfigError, GeminiRateLimitError
+from core.llm import LLMConfigError, LLMRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
 from ui import controller as controller_module
@@ -172,7 +172,7 @@ def test_successful_conversation(env):
 
 
 def test_error_is_shown_and_ui_recovers(env):
-    ctrl, memory, avatar, mascot, chat, model, speech = env(GeminiRateLimitError("レート制限です"))
+    ctrl, memory, avatar, mascot, chat, model, speech = env(LLMRateLimitError("レート制限です"))
     chat.message_submitted.emit("やあ")
     assert wait_until(lambda: not chat.busy)
     assert "レート制限" in chat.status.text()
@@ -295,7 +295,7 @@ def test_history_and_clear_have_no_read_marks(env):
 
 
 def test_send_delay_holds_error_too(env):
-    ctrl, memory, avatar, mascot, chat, model, speech = env(GeminiRateLimitError("レート制限です"), send_delay_ms=300)
+    ctrl, memory, avatar, mascot, chat, model, speech = env(LLMRateLimitError("レート制限です"), send_delay_ms=300)
     chat.message_submitted.emit("やあ")
     wait_until(lambda: False, 0.1)
     assert chat.status.text() == "送信中…"
@@ -518,7 +518,7 @@ def test_stop_turns_trivia_off(env):
 def test_trivia_rate_limit_retries(env):
     ctrl, memory, avatar, mascot, chat, model, speech = env(
         MascotResponse("x", "normal"), auto_speech=False,
-        trivia=[GeminiRateLimitError("レート制限です")], trivia_retry_ms=1000)
+        trivia=[LLMRateLimitError("レート制限です")], trivia_retry_ms=1000)
     ctrl.set_trivia_mode(True)
     assert wait_until(lambda: "再試行" in chat.status.text(), 2.0)
     assert speech.said == [] and ctrl.trivia_mode
@@ -528,7 +528,7 @@ def test_trivia_rate_limit_retries(env):
 
 def test_trivia_config_error_turns_mode_off(env):
     ctrl, memory, avatar, mascot, chat, model, speech = env(
-        MascotResponse("x", "normal"), trivia=[GeminiConfigError("GEMINI_API_KEY が設定されていません。")])
+        MascotResponse("x", "normal"), trivia=[LLMConfigError("GEMINI_API_KEY が設定されていません。")])
     ctrl.set_trivia_mode(True)
     assert wait_until(lambda: not ctrl.trivia_mode, 2.0)
     assert "GEMINI_API_KEY" in chat.status.text()

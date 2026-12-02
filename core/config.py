@@ -44,6 +44,13 @@ class Persona:
 
 @dataclass(frozen=True)
 class AppConfig:
+    llm_provider: str  # "strata" (ローカルの Sync-Strata) または "gemini"
+    strata_base_url: str
+    strata_model: str
+    strata_api_key: str
+    strata_timeout: float
+    strata_reasoning_effort: str
+    strata_reasoning_budget: int
     gemini_api_key: str
     gemini_model: str
     gemini_timeout: float
@@ -129,6 +136,16 @@ def _float(value: str | None, default: float) -> float:
         return default
 
 
+LLM_PROVIDERS = ("strata", "gemini")
+
+
+def _llm_provider(value: str | None) -> str:
+    v = (value or "").strip().lower().replace("-", "").replace("_", "")
+    if v in ("syncstrata", "strata"):
+        return "strata"
+    return v if v in LLM_PROVIDERS else "strata"
+
+
 TRIVIA_SOURCES = ("auto", "notes", "wikipedia", "ai")
 # 雑学のネタ元の表示名 (auto は「ノートがあればノート、無ければ AI の知識」)
 TRIVIA_SOURCE_LABELS = {"notes": "ノート", "wikipedia": "Wikipedia（ランダムな記事）", "ai": "AI の知識"}
@@ -160,6 +177,15 @@ def load_config(env: Mapping[str, str] | None = None, load_dotenv_file: bool = T
         default_persona = BUNDLED_ROOT / "config" / "persona.toml"
     persona_path = _path(env.get("PERSONA_FILE"), default_persona)
     return AppConfig(
+        llm_provider=_llm_provider(env.get("LLM_PROVIDER")),
+        strata_base_url=(env.get("STRATA_BASE_URL") or "http://127.0.0.1:8080/v1").strip().rstrip("/"),
+        strata_model=(env.get("STRATA_MODEL") or "").strip(),
+        strata_api_key=(env.get("STRATA_API_KEY") or "").strip(),
+        strata_timeout=_float(env.get("STRATA_TIMEOUT"), 180.0),
+        strata_reasoning_effort=(
+            "low" if env.get("STRATA_REASONING_EFFORT") is None else env["STRATA_REASONING_EFFORT"]
+        ).strip().lower(),
+        strata_reasoning_budget=max(0, _int(env.get("STRATA_REASONING_BUDGET"), 1024)),
         gemini_api_key=(env.get("GEMINI_API_KEY") or "").strip(),
         gemini_model=(env.get("GEMINI_MODEL") or "").strip(),
         gemini_timeout=_float(env.get("GEMINI_TIMEOUT"), 30.0),

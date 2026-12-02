@@ -1,6 +1,6 @@
 """アプリケーション制御。会話・音声・履歴・アバター・ウィンドウをつなぐ。
 
-外部 I/O (Gemini, VOICEVOX) はワーカースレッドで実行し、結果は Qt signal 経由で
+外部 I/O (LLM, VOICEVOX) はワーカースレッドで実行し、結果は Qt signal 経由で
 メインスレッドに戻してから UI を更新する。
 
 返事・雑学のセリフは、音声の再生開始に合わせて表示する。
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from avatar.base import Avatar
 from core.config import TRIVIA_SOURCE_LABELS, Persona
-from core.gemini_client import ChatTurn, GeminiConfigError, GeminiError, GeminiRateLimitError
+from core.llm import ChatTurn, LLMConfigError, LLMError, LLMRateLimitError
 from core.memory import Memory
 from core.response import MascotResponse
 from core.lookup import WebLookup
@@ -104,7 +104,7 @@ class MascotController(QObject):
         self._speech = speech
         self._synth = None  # 読み上げ速度を変えられる合成器 (attach_speech で設定)
         self._confirm = confirm or self._confirm_dialog
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemini")
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm")
         self._trivia_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trivia")
         self._closed = False
         self._speech_error_shown = False
@@ -298,7 +298,7 @@ class MascotController(QObject):
                     self._lookup_started.emit(resp.lookup.label)
                     result = self._web.run(resp.lookup)  # 調べものは 1 回まで
                     resp = self._model.generate(history, text, lookup_result=result, **kwargs)
-        except GeminiError as e:
+        except LLMError as e:
             self._reply_failed.emit(str(e))
         except Exception as e:  # 想定外でもアプリは落とさない
             self._reply_failed.emit(f"予期しないエラーが発生しました: {type(e).__name__}")
@@ -525,7 +525,7 @@ class MascotController(QObject):
                 resp = self._model.generate_trivia(recent, note=note)
             else:
                 resp = self._model.generate_trivia(recent)
-        except Exception as e:  # GeminiError 以外もここで受けてモードを継続させる
+        except Exception as e:  # LLMError 以外もここで受けてモードを継続させる
             self._trivia_failed.emit(e)
         else:
             self._trivia_ready.emit((resp, note, source))
@@ -575,12 +575,12 @@ class MascotController(QObject):
         self._trivia_inflight = False
         if self._closed or not self._trivia_on:
             return
-        if isinstance(error, GeminiConfigError):
+        if isinstance(error, LLMConfigError):
             self.set_trivia_mode(False)
             self._chat.show_status(f"雑学BGMを停止しました: {error}", error=True)
             return
-        message = str(error) if isinstance(error, GeminiError) else f"予期しないエラー: {type(error).__name__}"
-        wait = self._trivia_retry_ms if isinstance(error, GeminiRateLimitError) else self._trivia_retry_ms // 2
+        message = str(error) if isinstance(error, LLMError) else f"予期しないエラー: {type(error).__name__}"
+        wait = self._trivia_retry_ms if isinstance(error, LLMRateLimitError) else self._trivia_retry_ms // 2
         self._chat.show_status(f"雑学の取得に失敗しました（{wait // 1000}秒後に再試行）: {message}", error=True)
         if self._trivia_tag is None:
             self._schedule_trivia(wait)

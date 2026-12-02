@@ -7,7 +7,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from core.gemini_client import ChatTurn
+from core.llm import ChatTurn
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
