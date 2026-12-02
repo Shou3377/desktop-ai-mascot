@@ -90,7 +90,7 @@ def parse_response(
     try:
         data = json.loads(candidate)
     except (json.JSONDecodeError, TypeError):
-        data = None
+        data = _find_object(candidate)
 
     if not isinstance(data, dict):
         return MascotResponse(message=_clip(text) or "……", expression=default_expression)
@@ -110,6 +110,24 @@ def parse_response(
         message=_clip(message.strip()), expression=expression, motion=motion, topic=topic,
         lookup=_parse_lookup(data.get("lookup")),
     )
+
+
+def _find_object(text: str) -> dict | None:
+    """前後に余計な文字がある JSON (例: {{ ... }} や説明文つき) から、message を持つオブジェクトを探す。
+
+    文法で出力を縛れないローカル LLM は、JSON を二重の波括弧で囲むなど形を崩すことがある。
+    """
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            value = None
+        if isinstance(value, dict) and "message" in value:
+            return value
+        start = text.find("{", start + 1)
+    return None
 
 
 def _clip(text: str) -> str:

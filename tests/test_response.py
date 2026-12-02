@@ -53,3 +53,20 @@ def test_topic_is_parsed():
     assert r.topic == "カエルの冬眠"
     assert parse_response('{"message": "x", "expression": "happy", "topic": 3}', EXPR).topic is None
     assert parse_response('{"message": "x", "expression": "happy"}', EXPR).topic is None
+
+
+def test_double_braced_json_is_recovered():
+    raw = '{{\n  "message": "調べてみる",\n  "expression": "happy",\n  "lookup": {"source": "hackernews_top"}\n}}'
+    r = parse_response(raw, EXPR)
+    assert r.message == "調べてみる" and r.expression == "happy"
+    assert r.lookup is not None and r.lookup.source == "hackernews_top"
+
+
+def test_json_with_surrounding_text_is_recovered():
+    r = parse_response('返事です: {"message": "やあ", "expression": "sad"} 以上', EXPR)
+    assert r.message == "やあ" and r.expression == "sad"
+
+
+def test_braces_in_plain_text_stay_plain():
+    r = parse_response("集合 {1, 2} の話", EXPR)
+    assert r.message == "集合 {1, 2} の話"

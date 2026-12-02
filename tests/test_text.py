@@ -74,3 +74,13 @@ def test_normalize_line_breaks():
 
 def test_speech_ignores_br():
     assert split_sentences(to_speech_text("一行目です<br>二行目です")) == ["一行目です。", "二行目です。"]
+
+
+def test_halfwidth_punctuation_after_japanese():
+    from core.text import split_sentences, to_speech_text
+
+    t = to_speech_text("ちょうどいい. 横になれるなら,そうするといい.")
+    assert t == "ちょうどいい。横になれるなら、そうするといい。"
+    assert split_sentences(t) == ["ちょうどいい。", "横になれるなら、そうするといい。"]
+    # 数字・英字の . , は変えない
+    assert to_speech_text("円周率は3.14で、1,000個。example.com も") == "円周率は3.14で、1,000個。example.com も"

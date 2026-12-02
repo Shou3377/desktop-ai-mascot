@@ -19,6 +19,10 @@ _LEFTOVER = re.compile(r"[*_#`|~<>\\]")
 _SPACES = re.compile(r"[ \t　]+")
 
 _SENTENCE_END = re.compile(r"(?<=[。！？!?])")
+# 日本語の直後の半角 . , (と全角の ．，) は句読点として読ませる。3.14 や example.com は変えない
+_JA = r"ぁ-んァ-ヶー一-龯々〆〇」』）)"
+_JA_PERIOD = re.compile(rf"(?<=[{_JA}])\s*[.．](?![0-9A-Za-z])\s*")
+_JA_COMMA = re.compile(rf"(?<=[{_JA}])\s*[,，](?![0-9])\s*")
 
 
 LINE_SEPARATOR = " "  # Qt の文書で「段落内の改行」を表す文字
@@ -75,6 +79,8 @@ def to_speech_text(markdown: str) -> str:
         t = _EMPHASIS.sub(r"\2", t)
     t = _TABLE_SEP.sub("、", t)
     t = _LEFTOVER.sub("", t)
+    t = _JA_PERIOD.sub("。", t)
+    t = _JA_COMMA.sub("、", t)
     lines = [_SPACES.sub(" ", line).strip(" 、") for line in t.split("\n")]
     return "\n".join(line for line in lines if line)
 
